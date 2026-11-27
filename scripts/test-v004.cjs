@@ -81,21 +81,10 @@ for(const speed of [0,3.65,6.2]) {
  for(let t=0;t<2&&p.wallrunMode!=='none';t+=1/120)p.stepActiveWallrun(1/120,-1,0,1);
  assert(climbed>=2&&climbed<=2.51,`vertical rise ${climbed}`);
 }
-// Check seam walkable altitude differences across multiple procedural worlds.
-let seams=0;
-for(const seed of [91,12481,50441]) {
- Object.assign(world,{seed,ceilingHolePos:{active:false}});
- for(let gz=-160;gz<160;gz+=4)for(let gx=-160;gx<160;gx+=4)for(const [dx,dz] of [[1,0],[0,1]]) {
-  const a=world.evaluateGridCell(gx,gz),b=world.evaluateGridCell(gx+dx,gz+dz);
-  if(gx*gx+gz*gz<12*12||!a.occupied||!b.occupied||a.pierceCeiling||b.pierceCeiling)continue;
-  const insideCascade = (x,z) => z >= -22 && z <= 4 && Math.abs(x) <= 8;
-  if (insideCascade(gx,gz)||insideCascade(gx+dx,gz+dz)) continue;
-  assert(Math.abs(a.topY-b.topY)<=2.5,`unreachable altitude step: ${seed} ${gx},${gz} (${dx},${dz}) ${a.topY},${b.topY} ${a.zoneId}/${b.zoneId}`);
-  if(a.zoneId!==b.zoneId)seams++;
- }
-}
-assert(seams>0);
-console.log('PASS: desk collision/crouch, furniture batching, geometry/material cleanup, 2–2.5m vertical climb, multi-seed altitude seams',seams);
+// The replacement architecture intentionally places walls and terraces next to
+// one another. Adjacency of arbitrary grid samples no longer implies a route.
+// Live-volume route sweeps and matching exits are covered by test-spatial.cjs.
+console.log('PASS: desk collision/crouch, furniture batching, cleanup and 2–2.5m vertical climb');
 // Repeated chunk load/unload must not retain furniture colliders or fragile refs.
 detailsWorld.spatialGrid.clear();
 detailsWorld.scene=new THREE.Scene();

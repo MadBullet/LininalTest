@@ -1,4 +1,5 @@
-import { sampleRegion } from './world/RegionLayout';
+import { RareVisitor } from './world/RareVisitor';
+import { sampleSpaceSurface } from './world/SpatialArchitecture';
 import { CoopSession } from './CoopSession';
 import { installCoopLobby } from './CoopLobby';
 import * as THREE from 'three';
@@ -154,6 +155,9 @@ class LiminalLibraryGame {
       textures.flashlightCookie
     );
 
+    this.visitor=new RareVisitor(this.scene,this.world,this.player);
+    this.visitorVeil.style.cssText='position:fixed;inset:0;background:#030204;pointer-events:none;z-index:30;opacity:0';
+    document.body.appendChild(this.visitorVeil);
     this.world.preloadAround(this.player.feetPos);
 
     this.coop = new CoopSession(this.scene, () => this.world.getSeed(), seed => {this.restartDream(seed,true);if(this.hasStartedOnce)this.resumeGame();}, () => {
@@ -193,6 +197,7 @@ class LiminalLibraryGame {
     };
     this.coop.recovery=near=>{this.world.preloadAround(near);return this.world.findRecoveryPosition(near);};
     this.coop.revive=pos=>{
+      if(this.visitor.inside)return;
       this.player.resetToEntrance();this.player.feetPos.copy(pos);this.player.velocity.set(0,0,0);
       this.world.preloadAround(pos);this.isDeadScreen=false;this.resumeGame();
     };
@@ -568,6 +573,7 @@ class LiminalLibraryGame {
     if (this.coop?.role && !network) return;
     if (this.coop?.role === 'host') this.pauseGame();
     this.isDeadScreen=false;
+    this.visitor?.reset();
     this.world.resetWithNewSeed(seed);
     this.player.resetToEntrance();
     this.world.preloadAround(this.player.feetPos);
@@ -591,6 +597,14 @@ class LiminalLibraryGame {
   }
 
   private updateZoneAtmosphereAndAudio(dt: number): void {
+    if(this.visitor?.inside){
+      (this.scene.background as THREE.Color).setHex(0x040305);
+      this.hemiLight.intensity=.18;this.dirMainLight.intensity=.07;this.dirFillLight.intensity=.025;
+      this.sound.setPresenceContext(0,0,false);
+      this.sound.setZoneAmbience('monolith_collapse','paper_bindery',.35,0);
+      this.statusZoneEl.textContent='';return;
+    }
+
     const sample = sampleZoneAt(
       this.camera.position.x,
       this.camera.position.z,
@@ -632,7 +646,7 @@ class LiminalLibraryGame {
       k
     );
 
-    this.sound.setZoneAmbience(sample.primary,sample.secondary,sample.blend,sampleRegion(this.camera.position.x/1.9,(this.camera.position.z+4.05)/1.9,this.world.getSeed()).family==='hall'?1:.1);
+    this.sound.setZoneAmbience(sample.primary,sample.secondary,sample.blend,((sampleSpaceSurface(this.camera.position.x,this.camera.position.z,this.world.getSeed())?.roof??60)-this.camera.position.y)>18?1:.1);
     this.sound.setZoneAudioMood(
       this.blendedZone.droneDarkness,
       this.blendedZone.droneDissonance,
@@ -655,6 +669,9 @@ class LiminalLibraryGame {
       : 'Фонарик: выкл [F]';
   }
 
+  private visitor!:RareVisitor;
+  private visitorVeil=document.createElement('div');
+
   private animate = (): void => {
     requestAnimationFrame(this.animate);
 
@@ -662,7 +679,7 @@ class LiminalLibraryGame {
     const dt = Math.min(rawDt, 0.05);
     this.elapsedTime += dt;
 
-    this.world.parkourBusy=this.coop.peerBusy||!this.player.grounded||['wallrun','mantle','slide'].includes(this.player.getNetworkMotion());
+    this.world.parkourBusy=this.visitor.inside||this.coop.peerBusy||!this.player.grounded||['wallrun','mantle','slide'].includes(this.player.getNetworkMotion());
     this.world.remotePlayerPos=this.coop.role==='host'?this.coop.peer():null;
     this.camera.getWorldDirection(this.camForward);
     this.camRight.crossVectors(this.camForward, THREE.Object3D.DEFAULT_UP).normalize();
@@ -671,11 +688,13 @@ class LiminalLibraryGame {
       this.player.update(rawDt, this.elapsedTime);
       this.camera.getWorldDirection(this.camForward);
       this.camRight.crossVectors(this.camForward, THREE.Object3D.DEFAULT_UP).normalize();
-      this.world.update(this.player.feetPos, this.camForward, this.camRight, dt, this.elapsedTime);
+      this.visitor.update(dt,this.camForward);
+      this.coop.localRealm=this.visitor.inside?'wax':'library';
+      this.world.update(this.visitor.inside?this.visitor.returnPosition:this.player.feetPos, this.camForward, this.camRight, dt, this.elapsedTime,!this.visitor.inside||this.coop.role==='host');
       this.updateHUD();
     } else if(this.coop.role) {
       // Opening the local menu must not pause authoritative books or the remote player.
-      this.world.update(this.player.feetPos,this.camForward,this.camRight,dt,this.elapsedTime,true);
+      this.world.update(this.visitor.inside?this.visitor.returnPosition:this.player.feetPos,this.camForward,this.camRight,dt,this.elapsedTime,true);
     } else if (!this.hasStartedOnce) {
       this.camera.position.set(
         Math.sin(this.elapsedTime * 0.28) * 0.18,
@@ -688,12 +707,14 @@ class LiminalLibraryGame {
       this.world.update(this.player.feetPos, this.camForward, this.camRight, dt, this.elapsedTime, false);
     }
 
+    this.coop.localRealm=this.visitor.inside?'wax':'library';
     this.coop.update(dt, {
-      kind:'pose', focus:this.player.getFlashlightFocus(),motion:this.player.getNetworkMotion(), x:this.player.feetPos.x, y:this.player.feetPos.y, z:this.player.feetPos.z,
+      kind:'pose', realm:this.visitor.inside?'wax':'library', focus:this.player.getFlashlightFocus(),motion:this.player.getNetworkMotion(), x:this.player.feetPos.x, y:this.player.feetPos.y, z:this.player.feetPos.z,
       yaw:this.player.yaw, pitch:this.player.pitch, flashlight:this.player.isFlashlightOn(),
       crouched:this.camera.position.y-this.player.feetPos.y<1.4, alive:!this.isDeadScreen,
     });
     this.updateZoneAtmosphereAndAudio(dt);
+    this.visitorVeil.style.opacity=String(this.visitor.curtain);
 
     this.atmosphere.uTime.value = this.elapsedTime;
     this.atmosphere.uCameraPos.value.copy(this.camera.position);

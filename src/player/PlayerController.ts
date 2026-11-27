@@ -51,6 +51,7 @@ export class PlayerController {
 
   // Grounding & camera spring state
   public grounded = true;
+  public personalAbyss=false;
   public currentSurface: SurfaceMaterial = 'marble';
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
@@ -294,6 +295,12 @@ export class PlayerController {
     this.syncCameraTransform(0.016, 0);
   }
 
+  public teleportTo(position:THREE.Vector3):void {
+    this.feetPos.copy(position);this.velocity.set(0,0,0);this.isMantling=false;this.isSliding=false;
+    this.wallrunMode='none';this.grounded=true;this.fallPhase='none';this.fallTimer=0;
+    this.hasLastHorizWall=false;this.usedVertWallrun=false;this.landingDip=0;this.landingDipVel=0;
+    this.atmosphere.uAbyssCurtain.value=0;this.syncCameraTransform(.016,0);
+  }
   public update(dt: number, elapsedTime: number): void {
     const clampedDt = Math.min(dt, 0.05);
     if (this.fallPhase === 'dead') return;
@@ -311,7 +318,7 @@ export class PlayerController {
       this.crouchPressedEdge = false;
     }
 
-    if (this.fallPhase === 'none') {
+    if (!this.personalAbyss && this.fallPhase === 'none') {
       const dist = Math.hypot(this.feetPos.x, Math.min(0, this.feetPos.z + 2.6));
       if (dist > this.maxDistanceFromEntrance) {
         this.maxDistanceFromEntrance = dist;
@@ -565,7 +572,7 @@ export class PlayerController {
     }
 
     // 8. Abyss Plunge Trigger
-    if (!this.grounded && !this.isMantling && this.wallrunMode === 'none') {
+    if (!this.personalAbyss && !this.grounded && !this.isMantling && this.wallrunMode === 'none') {
       const refY = this.world.getLocalShelfReferenceY(this.feetPos.x, this.feetPos.z);
       if (this.feetPos.y < refY - 5.2 && this.velocity.y < -8.0) {
         this.fallPhase = 'plunging_chasm';

@@ -1,0 +1,35 @@
+const assert=require('node:assert/strict');
+const {buildSync}=require('esbuild');
+const vm=require('node:vm');
+const moduleObject={exports:{}};
+vm.runInNewContext(buildSync({entryPoints:['src/audio/ZoneAmbience.ts'],bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text,{module:moduleObject,exports:moduleObject.exports});
+const {ZONE_AMBIENCE,synthesizeAmbience,ZoneAmbience}=moduleObject.exports;
+const signals=[];
+for(const [zone,profile]of Object.entries(ZONE_AMBIENCE)){
+ const signal=synthesizeAmbience(profile,12000,8,7321);
+ let energy=0,peak=0,difference=0;
+ for(let i=0;i<signal.length;i++){assert(Number.isFinite(signal[i]));energy+=signal[i]**2;peak=Math.max(peak,Math.abs(signal[i]));if(i)difference+=(signal[i]-signal[i-1])**2;}
+ const rms=Math.sqrt(energy/signal.length);
+ assert(rms>.065&&rms<.1,`${zone}: audible, normalized RMS ${rms}`);
+ assert(peak<.98,`${zone}: no hard clipping`);
+ assert(Math.abs(signal[0]-signal.at(-1))<.6,`${zone}: loop seam`);
+ console.log(zone,JSON.stringify({rms:+rms.toFixed(4),peak:+peak.toFixed(3),brightness:+(difference/energy).toFixed(3)}));
+ signals.push({zone,signal,energy});
+}
+for(let a=0;a<signals.length;a++)for(let b=a+1;b<signals.length;b++){
+ let dot=0;for(let i=0;i<signals[a].signal.length;i++)dot+=signals[a].signal[i]*signals[b].signal[i];
+ const correlation=Math.abs(dot/Math.sqrt(signals[a].energy*signals[b].energy));
+ assert(correlation<.97,`Near-identical sources: ${signals[a].zone}/${signals[b].zone}: ${correlation}`);
+}
+const params=[];
+const param=()=>({value:0,setTargetAtTime(value){assert(Number.isFinite(value));this.value=value;}});
+const node=()=>({connect(){return this;},gain:param(),start(){}});
+const ctx={sampleRate:2000,currentTime:10,createGain(){const n=node();params.push(n);return n;},createBufferSource:node,createConvolver:node,createBuffer(channels,length,rate){const data=Array.from({length:channels},()=>new Float32Array(length));return {duration:length/rate,copyToChannel(v,c){data[c].set(v);},getChannelData(c){return data[c];}};}};
+const ambience=new ZoneAmbience(ctx,{},node(),node());
+ambience.update('entrance_amber','paper_bindery',0,0,0);
+assert.equal(params.filter((n,i)=>i%2===0&&n.gain.value>0).length,1);
+ambience.update('entrance_amber','paper_bindery',.5,1,1);
+assert.equal(params.filter((n,i)=>i%2===0&&n.gain.value>0).length,2);
+ambience.update('paper_bindery','paper_bindery',1,0,0);
+assert.equal(params.filter((n,i)=>i%2===0&&n.gain.value>0).length,1);
+console.log('PASS: 12 source textures, normalized audibility, pairwise signal diversity and independent-room crossfades. Listening review still required.');

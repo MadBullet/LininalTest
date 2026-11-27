@@ -28,7 +28,7 @@ export function createAtmosphereUniforms(ceilingY: number): AtmosphereUniforms {
   };
 }
 
-export type WorldUvMode = 'none' | 'bookcase' | 'wood' | 'ceiling' | 'marble' | 'bookprop';
+export type WorldUvMode = 'none' | 'bookcase' | 'wood' | 'ceiling' | 'marble' | 'bookprop' | 'paper';
 
 export function applyLiminalAtmosphere(
   material: THREE.MeshStandardMaterial,
@@ -89,17 +89,17 @@ export function applyLiminalAtmosphere(
           vRoughnessMapUv = worldAlignedUv;
         #endif
         `
-        : uvMode === 'wood'
+        : (uvMode === 'wood' || uvMode === 'paper')
         ? `
         vLimPageMask = 0.0;
         vLimBookVar = 0.5;
         vec2 woodUv;
         if ( abs( limWorldN.y ) > 0.5 ) {
-          woodUv = limWorldPos.xz * 0.45;
+          woodUv = limWorldPos.xz * ${uvMode === 'paper' ? '2.4' : '0.45'};
         } else if ( abs( limWorldN.x ) > 0.5 ) {
-          woodUv = vec2( limWorldPos.z * 0.45, limWorldPos.y * 0.45 );
+          woodUv = vec2( limWorldPos.z * ${uvMode === 'paper' ? '2.4' : '0.45'}, limWorldPos.y * ${uvMode === 'paper' ? '2.4' : '0.45'} );
         } else {
-          woodUv = vec2( limWorldPos.x * 0.45, limWorldPos.y * 0.45 );
+          woodUv = vec2( limWorldPos.x * ${uvMode === 'paper' ? '2.4' : '0.45'}, limWorldPos.y * ${uvMode === 'paper' ? '2.4' : '0.45'} );
         }
         #ifdef USE_MAP
           vMapUv = woodUv;

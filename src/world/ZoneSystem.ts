@@ -1,3 +1,4 @@
+import { spaceCoordinates, spaceTheme, SPACE_SIZE } from './SpatialTheme';
 import * as THREE from 'three';
 import { fbm2D, hash2i, clamp, lerp, smoothRange } from '../math/SeededRandom';
 
@@ -359,7 +360,17 @@ export function sampleSubSpaceAt(wx: number, wz: number, seed: number): SubSpace
   return 'corridor';
 }
 
-export function sampleZoneAt(wx: number, wz: number, seed: number): ZoneSample {
+/** Atmosphere follows the actual architectural composition, not an unrelated Voronoi label. */
+export function sampleZoneAt(wx:number,wz:number,seed:number):ZoneSample {
+  const [mx,mz]=spaceCoordinates(wx,wz),primary=spaceTheme(mx,mz,seed);
+  const lx=wx-mx*SPACE_SIZE,lz=wz-mz*SPACE_SIZE;
+  const dx=SPACE_SIZE/2-Math.abs(lx),dz=SPACE_SIZE/2-Math.abs(lz),distance=Math.min(dx,dz);
+  const secondary=distance<9?spaceTheme(mx+(dx<dz?Math.sign(lx):0),mz+(dz<=dx?Math.sign(lz):0),seed):primary;
+  const blend=secondary===primary?0:Math.max(0,(9-distance)/18);
+  return {primary,secondary,blend,seamIntensity:blend*2};
+}
+
+export function sampleLegacyZoneAt(wx: number, wz: number, seed: number): ZoneSample {
   const distEntrance = Math.hypot(wx, wz - ENTRANCE_FRONT_Z);
 
   if (distEntrance < 34.0) {

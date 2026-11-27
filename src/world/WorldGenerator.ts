@@ -1,3 +1,5 @@
+import { findCornerShadow } from './CornerPresence';
+import { sampleSpaceSurface, spacesInBounds, type SpaceMaterial } from './SpatialArchitecture';
 import { sampleRegion } from './RegionLayout';
 import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
@@ -141,6 +143,7 @@ interface NearChunkData {
 export type GraphicsQuality = 'ultra' | 'high' | 'medium';
 
 export class WorldGenerator {
+  public personalColliders:AABBCollider[]|null=null;
   private scene: THREE.Scene;
   private textures: ProceduralTextureLibrary;
   private atmosphere: AtmosphereUniforms;
@@ -409,13 +412,13 @@ export class WorldGenerator {
 
     const mat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
-      uniforms: {time: {value: 0}, opacity: {value: 0.85}},
+      uniforms: {time: {value: 0}, opacity: {value: 0.85}, shape: {value: 0}},
       vertexShader: `varying vec2 vUv; void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-      fragmentShader: `varying vec2 vUv; uniform float time; uniform float opacity;
+      fragmentShader: `varying vec2 vUv; uniform float time; uniform float opacity; uniform float shape;
       float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
       float n(vec2 p){vec2 i=floor(p), f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+1.),f.x),f.y);}
       float fbm(vec2 p){float v=0.,a=.5;for(int i=0;i<4;i++){v+=a*n(p);p=p*2.13+7.1;a*=.5;}return v;}
-      void main(){vec2 p=(vUv-.5)*2.;vec2 warp=vec2(fbm(p*3.+time*.6),fbm(p*4.-time*.4));float d=length(p+(.5-warp)*.95);float tear=1.-smoothstep(.25,.85,d+fbm(p*9.+warp*3.)*.45);float edge=sin(p.y*19.+warp.x*16.+time*3.)*.08;gl_FragColor=vec4(vec3(.009,.008,.014),clamp(tear+edge*tear,0.,1.)*opacity);}`
+      void main(){vec2 p=(vUv-.5)*2.;p.x*=.8+mod(shape,3.)*.22;p.y+=sin(p.x*3.+shape)*.16;p+=vec2(sin(p.y*4.+shape)*.12,0.);vec2 warp=vec2(fbm(p*3.+time*.17+shape*9.),fbm(p*4.-time*.13-shape*7.));float d=length(p+(.5-warp)*.95);float tear=1.-smoothstep(.25,.85,d+fbm(p*9.+warp*3.)*.45);float edge=sin(p.y*19.+warp.x*16.+time*3.)*.08;gl_FragColor=vec4(vec3(.009,.008,.014),clamp(tear+edge*tear,0.,1.)*opacity);}`
     });
     this.shadowBodyMats.push(mat);
     const tear = new THREE.Mesh(new THREE.PlaneGeometry(4.8, 4.2), mat);
@@ -584,7 +587,15 @@ export class WorldGenerator {
   /**
    * Universal 12-Sector Procedural Megastructure Evaluator (ZERO lamps with notes, ZERO doors!).
    */
-  public evaluateGridCell(gx: number, gz: number): CellSample {
+  public evaluateGridCell(gx:number,gz:number):CellSample {
+    const x=gx*GRID_PITCH,z=FIRST_ROW_Z+gz*GRID_PITCH,surface=sampleSpaceSurface(x,z,this.seed);
+    return {occupied:surface!==null,topY:surface?.top??-8,zoneId:surface?.zone??sampleZoneAt(x,z,this.seed).primary,
+      orientation:'X',widePlatform:true,pierceCeiling:surface?.wall??false,ceilingBottomY:surface?.roof??null,
+      slideBeamBottomY:null,hasOpenLatticeTruss:false,hasFluorescentTube:false,isDeepTerrace:surface?.material==='stone',
+      isBookFloor:surface?.material==='pale',isCatalogCabinet:surface?.material==='catalog',hasIronRailing:false,seamIntensity:0,mainRoute:false};
+  }
+
+  private evaluateGridCellLegacy(gx: number, gz: number): CellSample {
     const c = this.evaluateBaseCell(gx, gz);
     const wx = gx * GRID_PITCH, wz = FIRST_ROW_Z + gz * GRID_PITCH;
     const route = isMainRoute(gx,gz);
@@ -1555,7 +1566,64 @@ export class WorldGenerator {
     this.registerInitialColliders();
   }
 
-  private buildNearChunk(cx: number, cz: number): NearChunkData {
+  private spatialMaterials:Map<SpaceMaterial,THREE.Material>|null=null;
+  private getSpatialMaterial(kind:SpaceMaterial):THREE.Material {
+    if(!this.spatialMaterials) {
+      const pale=new THREE.MeshStandardMaterial({color:0xb9b3a2,map:this.textures.bookcase.map,normalMap:this.textures.bookcase.normalMap,roughness:1});
+      applyLiminalAtmosphere(pale,this.atmosphere,'bookcase','books');
+      const paper=new THREE.MeshStandardMaterial({color:0xc8c2b4,map:this.textures.paperEdges.map,normalMap:this.textures.paperEdges.normalMap,roughness:1});applyLiminalAtmosphere(paper,this.atmosphere,'paper','spatial-paper');
+      this.spatialMaterials=new Map<SpaceMaterial,THREE.Material>([['book',this.bookcaseMat],['stone',this.marbleOpaqueMat],['wood',this.woodMat],['paper',paper],['iron',this.ironMat],['catalog',this.catalogMat],['pale',pale],['light',this.tubeSteadyMat],['sheet',this.paperMat]]);
+    }
+    return this.spatialMaterials.get(kind)!;
+  }
+  private buildSpatialGroup(minX:number,maxX:number,minZ:number,maxZ:number,physical:boolean):{group:THREE.Group;colliders:AABBCollider[];flickers:FlickeringFixture[]} {
+    const group=new THREE.Group(),colliders:AABBCollider[]=[],flickers:FlickeringFixture[]=[];
+    const batches=new Map<SpaceMaterial,Array<{x:number;y:number;z:number;w:number;h:number;d:number}>>();
+    for(const layout of spacesInBounds(minX,maxX,minZ,maxZ,this.seed))for(const v of layout.volumes) {
+      const ax=Math.max(minX,v.x-v.w/2),bx=Math.min(maxX,v.x+v.w/2),az=Math.max(minZ,v.z-v.d/2),bz=Math.min(maxZ,v.z+v.d/2);
+      if(bx-ax<.001||bz-az<.001)continue;
+      if(v.role==='roof'&&this.ceilingHolePos.active&&ax<this.ceilingHolePos.x+3.4&&bx>this.ceilingHolePos.x-3.4&&az<this.ceilingHolePos.z+3.4&&bz>this.ceilingHolePos.z-3.4)continue;
+      const part={x:(ax+bx)/2,y:v.y,z:(az+bz)/2,w:bx-ax,h:v.h,d:bz-az};
+      if(physical&&v.role==='fragile') {
+        // Own a small ledge once; do not split its lifetime across chunk borders.
+        if(v.x<minX||v.x>=maxX||v.z<minZ||v.z>=maxZ)continue;
+        const mesh=new THREE.Mesh(this.centerBoxGeo,this.woodMat);mesh.position.set(v.x,v.y,v.z);mesh.scale.set(v.w,v.h,v.d);group.add(mesh);
+        const col:AABBCollider={minX:v.x-v.w/2,maxX:v.x+v.w/2,minY:v.y-v.h/2,maxY:v.y+v.h/2,minZ:v.z-v.d/2,maxZ:v.z+v.d/2,surface:'wood',climbable:true};
+        const fallen=this.brokenLedges.has(`${col.minX},${col.minZ}`);mesh.visible=!fallen;
+        if(!fallen){colliders.push(col);this.insertColliderIntoGrid(col);}
+        this.fragile.push({mesh,col,timer:fallen?0:-1,fallen,homeY:col.maxY});continue;
+      }
+      if(!physical&&(v.role==='furniture'||v.role==='fragile'||v.role==='curtain'))continue;
+      if(v.material==='sheet') {
+        const mesh=new THREE.Mesh(this.paperSheetGeo,this.paperMat);mesh.position.set(part.x,part.y,part.z);mesh.scale.set(part.w/1.2,part.h/2.1,1);group.add(mesh);continue;
+      }
+      const list=batches.get(v.material)??[];list.push(part);batches.set(v.material,list);
+      if(physical&&v.solid){const col:AABBCollider={minX:ax,maxX:bx,minY:v.y-v.h/2,maxY:v.y+v.h/2,minZ:az,maxZ:bz,surface:v.material==='stone'?'marble':'wood',climbable:true};colliders.push(col);this.insertColliderIntoGrid(col);}
+      if(physical&&v.material==='light') {
+        const tube=new THREE.Mesh(this.centerBoxGeo,this.tubeSteadyMat);tube.position.set(part.x,part.y,part.z);tube.scale.set(part.w,part.h,part.d);group.add(tube);
+        const halo=new THREE.Sprite(new THREE.SpriteMaterial({map:this.textures.glowSprite,color:0xc2d4df,transparent:true,opacity:.1,depthWrite:false}));halo.position.copy(tube.position);halo.scale.set(1.2,.6,1);group.add(halo);
+        flickers.push({pos:tube.position.clone(),tubeMesh:tube,halo,phase:v.x+v.z,brokenSeverity:.05,currentBrightness:1,switchedOffBehind:false,seenLit:false});
+      }
+    }
+    const dummy=new THREE.Object3D();
+    for(const [kind,parts]of batches) {
+      const source=this.getSpatialMaterial(kind),material=physical?source:source.clone();
+      if(!physical){material.onBeforeCompile=source.onBeforeCompile;material.customProgramCacheKey=source.customProgramCacheKey;material.polygonOffset=true;material.polygonOffsetFactor=1;material.polygonOffsetUnits=1;}
+      const mesh=new THREE.InstancedMesh(this.centerBoxGeo,material,parts.length);mesh.userData.ownsMaterial=!physical;
+      parts.forEach((p,i)=>{dummy.position.set(p.x,p.y,p.z);dummy.rotation.set(0,0,0);dummy.scale.set(p.w,p.h,p.d);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);});
+      mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();group.add(mesh);
+    }
+    this.scene.add(group);return {group,colliders,flickers};
+  }
+  private buildSpatialChunk(cx:number,cz:number):NearChunkData {
+    const {group,colliders,flickers}=this.buildSpatialGroup(cx*CHUNK_SIZE,(cx+1)*CHUNK_SIZE,FIRST_ROW_Z+cz*CHUNK_SIZE,FIRST_ROW_Z+(cz+1)*CHUNK_SIZE,true);
+    return {key:`${cx},${cz}`,cx,cz,group,colliders,flickers,mutables:[],plaques:[],whispers:[]};
+  }
+
+  private buildNearChunk(cx:number,cz:number):NearChunkData {
+    return this.buildSpatialChunk(cx,cz);
+  }
+  private buildNearChunkLegacy(cx: number, cz: number): NearChunkData {
     const key = `${cx},${cz}`;
     const group = new THREE.Group();
     const colliders: AABBCollider[] = [];
@@ -2556,7 +2624,10 @@ export class WorldGenerator {
     }
   }
 
-  private buildFarSuperChunk(scx: number, scz: number): THREE.Group {
+  private buildFarSuperChunk(scx:number,scz:number):THREE.Group {
+    return this.buildSpatialGroup(scx*SUPER_SIZE,(scx+1)*SUPER_SIZE,FIRST_ROW_Z+scz*SUPER_SIZE,FIRST_ROW_Z+(scz+1)*SUPER_SIZE,false).group;
+  }
+  private buildFarSuperChunkLegacy(scx: number, scz: number): THREE.Group {
     const group = new THREE.Group();
     const startGx = scx * SUPER_CELLS;
     const startGz = scz * SUPER_CELLS;
@@ -2813,9 +2884,10 @@ export class WorldGenerator {
     camRight: THREE.Vector3,
     dt: number
   ): void {
+    if(this.parkourBusy){this.shadowActive=false;this.shadowGroup.visible=false;this.shadowSpawnCooldown=Math.max(this.shadowSpawnCooldown,5);return;}
     for (const m of this.shadowBodyMats) m.uniforms.time.value += dt;
     this.shadowGroup.lookAt(playerPos.x, this.shadowGroup.position.y, playerPos.z);
-    this.shadowGroup.scale.x = this.shadowRetreating ? Math.max(0.015, 1 - this.shadowRetreatTimer / 0.19) : 1;
+    this.shadowGroup.scale.x = this.shadowRetreating ? Math.max(0.015, 1 - this.shadowRetreatTimer / 0.45) : 1;
     const horizFwd = new THREE.Vector3(camForward.x, 0, camForward.z);
     if (horizFwd.lengthSq() < 0.01) return;
     horizFwd.normalize();
@@ -2825,31 +2897,15 @@ export class WorldGenerator {
       this.shadowSpawnCooldown -= dt;
       if (this.shadowSpawnCooldown > 0) return;
 
-      // Try to place a peripheral shadow at ~38°..48° left or right on a real shelf 13..24m away!
-      const side = Math.random() < 0.5 ? -1 : 1;
-      const angle = side * (0.66 + Math.random() * 0.18); // ~38°..48° -> outer edge of screen!
-      const dist = 13.5 + Math.random() * 10.5;
-
-      const dirX = horizFwd.x * Math.cos(angle) - horizFwd.z * Math.sin(angle);
-      const dirZ = horizFwd.x * Math.sin(angle) + horizFwd.z * Math.cos(angle);
-
-      const candX = playerPos.x + dirX * dist;
-      const candZ = playerPos.z + dirZ * dist;
-      const gx = Math.round(candX / GRID_PITCH);
-      const gz = Math.round((candZ - FIRST_ROW_Z) / GRID_PITCH);
-      const cell = this.evaluateGridCell(gx, gz);
-
-      if (cell.occupied && !cell.pierceCeiling && Math.abs(cell.topY - playerPos.y) < 5.5) {
-        const sx = gx * GRID_PITCH;
-        const sz = FIRST_ROW_Z + gz * GRID_PITCH;
-        this.shadowStartPos.set(sx, cell.topY, sz);
-        // Retreat vector slips sideways/back behind the adjacent shelf row!
-        this.shadowHidePos.set(
-          sx + side * 1.45 + dirX * 0.85,
-          cell.topY - 0.15,
-          sz + dirZ * 1.25
-        );
-
+      const walls:AABBCollider[]=[];
+      this.queryCollidersNear(playerPos.x-26,playerPos.x+26,playerPos.z-26,playerPos.z+26,walls);
+      const corner=findCornerShadow({x:playerPos.x,y:playerPos.y+1.6,z:playerPos.z},horizFwd,camRight,walls);
+      if(corner){
+        this.shadowStartPos.set(corner.position.x,corner.position.y,corner.position.z);
+        this.shadowHidePos.set(corner.hide.x,corner.hide.y,corner.hide.z);
+        const shape=Math.floor(Math.random()*5);
+        this.shadowGroup.scale.y=[.8,1.15,.95,1.3,.7][shape];
+        for(const m of this.shadowBodyMats)m.uniforms.shape.value=shape;
         this.shadowGroup.position.copy(this.shadowStartPos);
         this.shadowGroup.visible = true;
         this.shadowActive = true;
@@ -2876,18 +2932,16 @@ export class WorldGenerator {
     if (!this.shadowRetreating && (dot > 0.84 || this.shadowTimer >= this.shadowMaxLife || dist < 6.5)) {
       this.shadowRetreating = true;
       this.shadowRetreatTimer = 0;
-      if (dot > 0.80) {
-        this.sound.playPeripheralShadowVanish(toShadow.dot(camRight));
-      }
+      // Silent architectural presence: no extra random sound category.
     }
 
     if (!this.shadowRetreating) {
       // Subtle creeping motion across the peripheral edge of vision!
-      const creepT = clamp(this.shadowTimer / this.shadowMaxLife, 0, 1) * 0.42;
+      const creepT = clamp(this.shadowTimer / this.shadowMaxLife, 0, 1) * 0.08;
       this.shadowGroup.position.lerpVectors(this.shadowStartPos, this.shadowHidePos, creepT);
     } else {
       this.shadowRetreatTimer += dt;
-      const rt = clamp(this.shadowRetreatTimer / 0.19, 0, 1);
+      const rt = clamp(this.shadowRetreatTimer / 0.45, 0, 1);
       this.shadowGroup.position.lerpVectors(
         this.shadowGroup.position,
         this.shadowHidePos,
@@ -3144,6 +3198,7 @@ export class WorldGenerator {
   }
 
   public getAnomalyIntensity(pos: THREE.Vector3): number {
+    if(this.personalColliders&&pos.x>399900)return 0;
     const room=sampleAnomalyRoom(pos.x/GRID_PITCH,(pos.z-FIRST_ROW_Z)/GRID_PITCH,this.seed);
     const roomDistortion=room?.kind==='suspended_angles' ? room.anticipation*.12 : 0;
     return Math.max(roomDistortion,this.shadowActive ? clamp(1-pos.distanceTo(this.shadowGroup.position)/30,0,.85):0);
@@ -3210,6 +3265,7 @@ export class WorldGenerator {
     }
   }
   public throwBook(origin: THREE.Vector3, direction: THREE.Vector3, returning = false): void {
+    if(this.personalColliders&&origin.x>399900)return;
     if(this.coopRole==='guest') {if(!returning) this.onCoopAction?.({kind:'throw',origin:origin.toArray(),direction:direction.toArray()});return;}
     if (this.projectiles.length >= 24 || (!returning && this.bookThrowCooldown > 0)) return;
     if (!returning) this.bookThrowCooldown = .55;
@@ -3453,6 +3509,7 @@ export class WorldGenerator {
     out: AABBCollider[]
   ): void {
     out.length = 0;
+    if(this.personalColliders&&minX>399900){for(const c of this.personalColliders)if(c.maxX>=minX&&c.minX<=maxX&&c.maxZ>=minZ&&c.minZ<=maxZ)out.push(c);return;}
     const minCx = Math.floor(minX / this.spatialCellSize);
     const maxCx = Math.floor(maxX / this.spatialCellSize);
     const minCz = Math.floor(minZ / this.spatialCellSize);

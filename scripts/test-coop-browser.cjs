@@ -65,6 +65,16 @@ const {installCoopIPC}=require('../electron/coop-ipc.cjs');
   await host.evaluate(()=>window.__liminalGame.animate());
   await guest.waitForFunction(()=>!window.__liminalGame.isDeadScreen);
   assert.equal(await host.evaluate(()=>window.__liminalGame.world.getSeed()),await guest.evaluate(()=>window.__liminalGame.world.getSeed()));
+  // A personal capture must not reset/teleport the other player or expose a
+  // remote avatar in a private realm. Exit must restore ordinary pose sharing.
+  const originalSeed=await host.evaluate(()=>window.__liminalGame.world.getSeed());
+  await guest.evaluate(()=>{const g=window.__liminalGame;g.visitor.enter();g.coop.localRealm='wax';g.isPaused=true;g.animate();});
+  await host.waitForFunction(()=>window.__liminalGame.coop.peerRealm==='wax');
+  assert.equal(await host.evaluate(()=>window.__liminalGame.coop.peer()),null);
+  assert.equal(await host.evaluate(()=>window.__liminalGame.world.getSeed()),originalSeed);
+  await guest.evaluate(()=>{const g=window.__liminalGame;g.visitor.leave();g.coop.localRealm='library';g.coop.nextSend=0;g.animate();});
+  await host.waitForFunction(()=>window.__liminalGame.coop.peerRealm==='library');
+  assert(await host.evaluate(()=>Boolean(window.__liminalGame.coop.peer())));
   await host.evaluate(()=>window.coop.request({action:'leave'}));
   await guest.waitForFunction(()=>window.__liminalGame.coop.role===null);
   assert.deepEqual(errors,[]);

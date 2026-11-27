@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 export type CoopRole = 'host' | 'guest' | null;
-export type Pose = {kind:'pose'; x:number; y:number; z:number; yaw:number; pitch:number; flashlight:boolean; crouched:boolean; alive:boolean;motion?:string;focus?:number};
+export type Pose = {kind:'pose'; x:number; y:number; z:number; yaw:number; pitch:number; flashlight:boolean; crouched:boolean; alive:boolean;motion?:string;focus?:number;realm?:'library'|'wax'};
 export class CoopSession {
   public role: CoopRole = null;
   private remote = new THREE.Group();
@@ -15,6 +15,8 @@ export class CoopSession {
   public action:((value:Record<string,unknown>,peer:THREE.Vector3)=>void)|null=null;
   private peerAlive = true;
   public peerBusy=false;
+  public localRealm:'library'|'wax'='library';
+  private peerRealm:'library'|'wax'='library';
   private peerConnected = false;
   private deadSince = 0;
   private peerPosition = new THREE.Vector3();
@@ -71,10 +73,11 @@ export class CoopSession {
           this.revive?.(new THREE.Vector3(value.x,value.y,value.z));
         }
         if(value?.kind==='pose' && this.role) {
+          this.peerRealm=value.realm??'library';
           this.peerConnected=true; this.peerAlive=value.alive;this.peerBusy=['wallrun','mantle','slide','jump'].includes(value.motion??'idle');
           if(value.alive) this.peerPosition.set(value.x,value.y,value.z);
           const now=performance.now();
-          if((value.motion==='walk'||value.motion==='wallrun')&&now-this.lastFootstep>420&&this.target.distanceToSquared(new THREE.Vector3(value.x,value.y,value.z))>.02) {
+          if(this.peerRealm===this.localRealm&&this.localRealm==='library'&&(value.motion==='walk'||value.motion==='wallrun')&&now-this.lastFootstep>420&&this.target.distanceToSquared(new THREE.Vector3(value.x,value.y,value.z))>.02) {
             this.footstep?.(new THREE.Vector3(value.x,value.y+.12,value.z));this.lastFootstep=now;
           }
           this.target.set(value.x,value.y,value.z); this.targetYaw=value.yaw;
@@ -82,24 +85,25 @@ export class CoopSession {
           this.remoteLight.visible=value.flashlight;
           const focus=value.focus??0;this.remoteLight.intensity=46.5+(90-46.5)*focus;this.remoteLight.distance=48+57*focus;this.remoteLight.angle=.56+(.13-.56)*focus;
           if(!this.remote.visible) this.remote.position.copy(this.target);
-          this.remote.visible=value.alive;
+          this.remote.visible=value.alive&&this.peerRealm==='library'&&this.localRealm==='library';
           this.lastSeen=performance.now();
         }
       }
     });
   }
   setRole(role:CoopRole):void {
-    this.peerBusy=false;
+    this.peerBusy=false;this.peerRealm='library';
     this.role=role;this.cloth.color.setHex(role==='host'?0x67615a:0x5a6259); this.peerConnected=false; this.peerAlive=true; this.deadSince=0; this.remote.visible=false; this.lastSeen=-Infinity;
     if(role==='guest' && this.pendingSeed!==null) this.applySeed(this.pendingSeed);
     this.pendingSeed=null;
   }
-  peer():THREE.Vector3|null{return this.peerConnected?this.peerPosition:null;}
+  peer():THREE.Vector3|null{return this.peerConnected&&this.peerRealm==='library'&&this.localRealm==='library'?this.peerPosition:null;}
   publishWorld():void { if(this.role==='host') window.coop?.send({kind:'world',seed:this.seed()}); }
   update(dt:number,pose:Pose):void {
     if(!this.role) return;
     const now=performance.now();
-    if(this.role==='host' && this.peerConnected) {
+    if(this.localRealm==='wax'||this.peerRealm==='wax')this.remote.visible=false;
+    if(this.role==='host' && this.peerConnected&&this.peerRealm==='library'&&this.localRealm==='library') {
       if(!pose.alive || !this.peerAlive) {
         if(!this.deadSince) this.deadSince=now;
         if(now-this.deadSince>1500) {

@@ -48,3 +48,15 @@ assert.equal(seeds.at(-1),123,'both dead must reset shared world');
 listener({type:'closed'});
 assert.equal(lost,1);assert.equal(session.role,null);assert.equal(scene.children[0].visible,false);
 console.log('Co-op session: message schema/authority, early seed, shared seed, remote visibility, pose send, host loss PASS');
+
+assert(validMessage({...pose,realm:'wax'},true));assert(!validMessage({...pose,realm:'unknown'},true));
+session.setRole('host');
+listener({type:'message',payload:{...pose,realm:'wax'}});
+assert.equal(scene.children[0].visible,false);assert.equal(session.peer(),null);
+const before=revivals.length;
+session.update(.05,{...pose,alive:false});clock+=5000;session.update(.05,{...pose,alive:false});
+assert.equal(revivals.length,before,'must not revive library player inside personal maze');
+listener({type:'message',payload:{...pose,realm:'library'}});
+assert(session.peer());session.localRealm='wax';session.update(.05,{...pose,realm:'wax'});
+assert.equal(scene.children[0].visible,false);assert.equal(session.peer(),null);
+console.log('PASS: realm validation, personal visibility and cross-realm recovery isolation');

@@ -14,8 +14,9 @@ function validMessage(value, fromHost) {
   if(value.kind==='throw') return !fromHost && Object.keys(value).length===3&&vector(value.origin)&&vector(value.direction);
   if(value.kind==='ledge') return !fromHost && Object.keys(value).length===2&&vector(value.position);
   if(value.kind === 'recover') return fromHost && Object.keys(value).length===5 && (value.player===0||value.player===1) && ['x','y','z'].every(k=>Number.isFinite(value[k])&&Math.abs(value[k])<1e6);
-  const allowed=['kind','x','y','z','yaw','pitch','flashlight','crouched','alive','motion','focus'];
+  const allowed=['kind','x','y','z','yaw','pitch','flashlight','crouched','alive','motion','focus','realm'];
   if(value.kind!=='pose'||!Object.keys(value).every(k=>allowed.includes(k)))return false;
+  if(value.realm!==undefined&&!['library','wax'].includes(value.realm))return false;
   if(value.motion!==undefined&&!['idle','walk','jump','slide','wallrun','mantle'].includes(value.motion))return false;
   if(value.focus!==undefined&&(!Number.isFinite(value.focus)||value.focus<0||value.focus>1))return false;
   return ['x','y','z'].every(key => Number.isFinite(value[key]) && Math.abs(value[key]) < 1000000)
