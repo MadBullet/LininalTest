@@ -484,3 +484,14 @@ body {
 .coop-lobby button:disabled { opacity: .45; cursor: default; }
 .coop-lobby [data-status] { overflow-wrap: anywhere; }
 .menu-panel { max-height: calc(100dvh - 40px); overflow-y: auto; }
+
+/* Audio diagnostics must never widen the pause panel beyond the viewport. */
+.audio-settings { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; min-width:0; }
+.audio-settings label, .audio-settings p { grid-column:1 / -1; min-width:0; overflow-wrap:anywhere; margin:0; font-size:12px; }
+.audio-settings label { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.audio-settings select { max-width:100%; min-width:0; background:#1c160e; color:#eddbbb; padding:7px; border:1px solid #705832; }
+.audio-settings .liminal-btn { min-width:0; white-space:normal; padding:8px 10px; font-size:12px; }
+.menu-panel { min-width:0; overflow-x:hidden; }
+.setting-row > label { min-width:0; }
+.setting-row > select { min-width:0; max-width:65%; }
+@media(max-width:520px) { .setting-row { flex-wrap:wrap; } .setting-row > select { max-width:100%; } .audio-settings { grid-template-columns:minmax(0,1fr); } }

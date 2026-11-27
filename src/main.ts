@@ -444,7 +444,11 @@ class LiminalLibraryGame {
     for(const [value,text]of [['media','Совместимый медиавыход'],['direct','Прямой Web Audio']]){const option=document.createElement('option');option.value=value;option.textContent=text;outputRoute.appendChild(option);}
     outputRoute.addEventListener('change',()=>{this.sound.resume();this.sound.setOutputRoute(outputRoute.value==='direct'?'direct':'media');});routeLabel.appendChild(outputRoute);
     const testAudio=document.createElement('button');testAudio.type='button';testAudio.textContent='Проверить звук — шорох книги';testAudio.addEventListener('click',()=>{this.sound.resume();this.sound.playBookRustleVariant(0,0);window.setTimeout(()=>{const h=this.sound.getOutputHealth();audioStatus.textContent=`Выход: ${h.route}; ${h.state}; громкость ${Math.round(h.volume*100)}%; сигнал ${h.rms.toFixed(4)}; воспроизведение ${h.mediaTime.toFixed(1)} с${h.error?' — '+h.error:''}`;},200);});
-    volRange.parentElement?.append(audioStatus,retryAudio,routeLabel,testAudio);
+    const audioControls=document.createElement('div');audioControls.className='audio-settings';
+    retryAudio.className='liminal-btn';testAudio.className='liminal-btn';
+    audioControls.append(routeLabel,retryAudio,testAudio,audioStatus);
+    volRange.parentElement?.after(audioControls);
+    const eyebrow=document.querySelector('.menu-eyebrow');if(eyebrow)eyebrow.textContent=`ЛИМИНАЛЬНОЕ ПРОСТРАНСТВО · ${gameVersion} · ДВЕНАДЦАТЬ СЕКТОРОВ`;
     document.title=`Свод Тысячи Полок — Лиминальная Библиотека (${gameVersion})`;
 
     volRange.addEventListener('input', () => {

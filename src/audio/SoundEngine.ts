@@ -15,6 +15,7 @@ export class SoundEngine {
   private startOutputPlayer():void {
     if(this.outputRoute!=='media'||!this.outputPlayer||!this.ctx||!this.outputMeter)return;
     const context=this.ctx,player=this.outputPlayer;
+    if(!player.paused)return;
     void player.play().catch(error=>{
       if(this.ctx!==context)return;
       this.audioError=`Media output: ${String(error)}`;
@@ -56,6 +57,7 @@ export class SoundEngine {
 
   private zoneAmbience:ZoneAmbience|null=null;
   private initialized = false;
+  private legacyBedsMuted=false;
   private muted = false;
   private volume = 0.82;
 
@@ -92,7 +94,7 @@ export class SoundEngine {
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
-    this.ctx = new AudioCtx({latencyHint:'interactive'});
+    this.ctx = new AudioCtx({latencyHint:'playback',sampleRate:48000});
     // Request output while the click still owns user activation, BEFORE any
     // procedural buffers are built. Do not silently swallow device/policy errors.
     this.requestAudioStart();
@@ -131,6 +133,7 @@ export class SoundEngine {
     this.noiseBuffer = this.createPinkBrownNoiseBuffer(4.5);
     this.vocalSatCurve = this.createVocalSaturationCurve();
     this.setupContinuousAmbience();
+    this.legacyBedsMuted=false;
     const zoneWet=this.ctx.createGain();zoneWet.gain.value=0;zoneWet.connect(this.reverbNode);
     this.zoneAmbience=new ZoneAmbience(this.ctx,this.noiseBuffer,this.dryGain,zoneWet);
 
@@ -386,6 +389,7 @@ export class SoundEngine {
   ): void {
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
     // Legacy continuous beds are muted: zone-specific material/air layers replace them.
+    if(this.legacyBedsMuted)return;this.legacyBedsMuted=true;
     const now=this.ctx.currentTime;
     for(const gain of [this.droneGain,this.dissonanceGain,this.fluorescentGain,this.latticeAirGain,this.filamentBuzzGain]) gain?.gain.setTargetAtTime(0,now,1.5);
   }

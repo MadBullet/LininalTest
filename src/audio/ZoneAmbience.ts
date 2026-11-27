@@ -70,8 +70,8 @@ export function synthesizeAmbience(profile:AmbienceProfile,sampleRate:number,sec
 }
 
 export class ZoneAmbience {
-  private voices=new Map<ZoneId,{gain:GainNode;wet:GainNode}>();
-  constructor(private ctx:AudioContext,_noise:AudioBuffer,dry:AudioNode,_legacyWet:GainNode){
+  private voices=new Map<ZoneId,{gain:GainNode;wet:GainNode;connected:boolean;lastActive:number;target:number;wetTarget:number}>();
+  constructor(private ctx:AudioContext,_noise:AudioBuffer,private dry:AudioNode,_legacyWet:GainNode){
     (Object.entries(ZONE_AMBIENCE) as [ZoneId,AmbienceProfile][]).forEach(([zone,profile],index)=>{
       const source=ctx.createBufferSource();
       // Resample a fixed-rate source instead of building 12 full hardware-rate
@@ -94,10 +94,10 @@ export class ZoneAmbience {
         }
       }
       reverb.buffer=impulse;
-      source.connect(gain);gain.connect(dry);
-      gain.connect(reverb);reverb.connect(wet);wet.connect(dry);
+      source.connect(gain);
+      gain.connect(reverb);reverb.connect(wet);
       source.start(0,index*.71%buffer.duration);
-      this.voices.set(zone,{gain,wet});
+      this.voices.set(zone,{gain,wet,connected:false,lastActive:-Infinity,target:0,wetTarget:profile.wet});
     });
   }
   update(primary:ZoneId,secondary:ZoneId,blend:number,intensity:number,anticipation:number,openness=0):void {
@@ -107,8 +107,18 @@ export class ZoneAmbience {
     const duck=1-Math.max(0,Math.min(1,intensity))*.18-Math.max(0,Math.min(1,anticipation))*.12;
     for(const [zone,voice]of this.voices){
       const weight=primary===secondary?(zone===primary?1:0):zone===primary?Math.cos(t*Math.PI/2):zone===secondary?Math.sin(t*Math.PI/2):0;
-      voice.gain.gain.setTargetAtTime(weight*duck*.85,now,.8);
-      voice.wet.gain.setTargetAtTime(ZONE_AMBIENCE[zone].wet*(.85+Math.max(0,Math.min(1,openness))*.3),now,1.2);
+      if(weight>.0001){
+        voice.lastActive=now;
+        if(!voice.connected){voice.gain.connect(this.dry);voice.wet.connect(this.dry);voice.connected=true;}
+      }
+      const target=Math.round(weight*duck*.85*1000)/1000;
+      const wetTarget=Math.round(ZONE_AMBIENCE[zone].wet*(.85+Math.max(0,Math.min(1,openness))*.3)*1000)/1000;
+      // Do not enqueue 24 redundant AudioParam events every rendered frame.
+      if(target!==voice.target){voice.gain.gain.setTargetAtTime(target,now,.8);voice.target=target;}
+      if(wetTarget!==voice.wetTarget){voice.wet.gain.setTargetAtTime(wetTarget,now,1.2);voice.wetTarget=wetTarget;}
+      // Let the old room decay, then remove both paths from the live graph.
+      // Unvisited rooms stay disconnected: their convolvers do no output work.
+      if(voice.connected&&weight===0&&now-voice.lastActive>8){voice.gain.disconnect(this.dry);voice.wet.disconnect(this.dry);voice.connected=false;}
     }
   }
 }

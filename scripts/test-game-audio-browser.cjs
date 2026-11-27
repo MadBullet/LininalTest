@@ -1,10 +1,11 @@
 // End-to-end audio startup through the REAL Play button and SoundEngine output.
 const assert=require('node:assert/strict'),{chromium}=require('playwright-core'),bin=require('@sparticuz/chromium').default;
 (async()=>{const browser=await chromium.launch({executablePath:await bin.executablePath(),args:bin.args,headless:true});try{
- const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const page=await browser.newPage({viewport:{width:679,height:879}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.addInitScript(()=>window.requestAnimationFrame=()=>0);
  await page.route(/\/src\/world\/WorldGenerator\.ts/,async route=>{const r=await route.fetch();await route.fulfill({response:r,body:(await r.text()).replace('nearRadius = 4','nearRadius = 1').replace('farRadius = 5','farRadius = 1')});});
  await page.goto(process.env.GAME_URL||'http://127.0.0.1:5174',{waitUntil:'load',timeout:90000});await page.waitForFunction(()=>window.__liminalGame,null,{polling:100,timeout:90000});
+ const fits=await page.evaluate(()=>{const p=document.querySelector('.menu-panel');return p.scrollWidth<=p.clientWidth+1&&document.documentElement.scrollWidth<=window.innerWidth;});assert(fits,'menu must not overflow horizontally');
  await page.locator('#btn-play').click();
  await page.evaluate(()=>{const g=window.__liminalGame;g.postProcessing.render=()=>{};g.animate();g.updateZoneAtmosphereAndAudio(.05);});
  await page.waitForFunction(()=>{const h=window.__liminalGame.sound.getOutputHealth();return h.state==='running'&&h.rms>.001;},null,{polling:100,timeout:15000});

@@ -22,8 +22,8 @@ for(let a=0;a<signals.length;a++)for(let b=a+1;b<signals.length;b++){
  assert(correlation<.97,`Near-identical sources: ${signals[a].zone}/${signals[b].zone}: ${correlation}`);
 }
 const params=[];
-const param=()=>({value:0,setTargetAtTime(value){assert(Number.isFinite(value));this.value=value;}});
-const node=()=>({connect(){return this;},gain:param(),start(){}});
+const param=()=>({value:0,calls:0,setTargetAtTime(value){this.calls++;assert(Number.isFinite(value));this.value=value;}});
+const node=()=>({connect(){return this;},gain:param(),start(){},disconnect(){}});
 const ctx={sampleRate:2000,currentTime:10,createGain(){const n=node();params.push(n);return n;},createBufferSource:node,createConvolver:node,createBuffer(channels,length,rate){const data=Array.from({length:channels},()=>new Float32Array(length));return {duration:length/rate,copyToChannel(v,c){data[c].set(v);},getChannelData(c){return data[c];}};}};
 const ambience=new ZoneAmbience(ctx,{},node(),node());
 ambience.update('entrance_amber','paper_bindery',0,0,0);
@@ -33,3 +33,10 @@ assert.equal(params.filter((n,i)=>i%2===0&&n.gain.value>0).length,2);
 ambience.update('paper_bindery','paper_bindery',1,0,0);
 assert.equal(params.filter((n,i)=>i%2===0&&n.gain.value>0).length,1);
 console.log('PASS: 12 source textures, normalized audibility, pairwise signal diversity and independent-room crossfades. Listening review still required.');
+
+const events=()=>params.reduce((n,p)=>n+p.gain.calls,0);
+const beforeEvents=events();for(let i=0;i<200;i++)ambience.update('paper_bindery','paper_bindery',1,0,0);
+assert.equal(events(),beforeEvents,'identical frames must not append AudioParam events');
+ctx.currentTime+=9;ambience.update('paper_bindery','paper_bindery',1,0,0);
+assert.equal([...ambience.voices.values()].filter(v=>v.connected).length,1,'only the current room remains connected after tails decay');
+console.log('PASS: inactive room graphs disconnected; stationary frames add no duplicate parameter events');
