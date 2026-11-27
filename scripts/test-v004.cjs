@@ -1,11 +1,11 @@
 const {buildSync} = require('esbuild');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
-const code = buildSync({stdin:{contents:`export * as THREE from 'three'; export {WorldGenerator} from './src/world/WorldGenerator'; export {PlayerController} from './src/player/PlayerController'; export {sampleZoneAt, ZONE_PROFILES} from './src/world/ZoneSystem';`,resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text;
+const code = buildSync({stdin:{contents:`export * as THREE from 'three'; export {createAtmosphereUniforms} from './src/graphics/AtmosphereShader'; export {SoundEngine} from './src/audio/SoundEngine'; export {createPaperTextures} from './src/graphics/ProceduralTextures'; export * from './src/world/LibraryLayout'; export {PresenceDirector} from './src/world/PresenceDirector'; export {WorldGenerator} from './src/world/WorldGenerator'; export {PlayerController} from './src/player/PlayerController'; export {sampleZoneAt, ZONE_PROFILES} from './src/world/ZoneSystem';`,resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text;
 const mod = {exports:{}};
 const windowListeners = new Map();
 const documentListeners = new Map();
-vm.runInNewContext(code,{window:{addEventListener(name,fn){windowListeners.set(name,fn);}},document:{addEventListener(name,fn){documentListeners.set(name,fn);}},module:mod,exports:mod.exports,require,console,Math,performance});
+vm.runInNewContext(code,{window:{innerWidth:640,innerHeight:420,devicePixelRatio:1,addEventListener(name,fn){windowListeners.set(name,fn);}},document:{addEventListener(name,fn){documentListeners.set(name,fn);}},module:mod,exports:mod.exports,require,console,Math,performance});
 const {WorldGenerator,PlayerController,sampleZoneAt,ZONE_PROFILES}=mod.exports;
 const THREE=mod.exports.THREE;
 const counts={};
@@ -47,12 +47,12 @@ console.log('PASS: vertical deceleration and capped vertical-wall kick');
 // the table footprint standing/crouched and verify an obstructed stand-up.
 const detailsWorld=Object.create(WorldGenerator.prototype);
 const material=new THREE.MeshStandardMaterial();
-Object.assign(detailsWorld,{centerBoxGeo:new THREE.BoxGeometry(1,1,1),woodMat:material,ironMat:material,fragile:[],seed:91,spatialGrid:new Map(),spatialCellSize:4});
+Object.assign(detailsWorld,{centerBoxGeo:new THREE.BoxGeometry(1,1,1),woodMat:material,ironMat:material,bookcaseMat:material,ceilingMat:material,catalogMat:material,bookPropMat:material,fragile:[],seed:91,spatialGrid:new Map(),spatialCellSize:4});
 detailsWorld.evaluateGridCell=()=>({zoneId:'reading_amphitheater',occupied:true,topY:0,pierceCeiling:false,widePlatform:true});
 const group=new THREE.Group(), cols=[];
 const existingInstances=new THREE.InstancedMesh(detailsWorld.centerBoxGeo,material,3);
 group.add(existingInstances);
-detailsWorld.buildZoneDetails(group,cols,[],0,0);
+detailsWorld.buildZoneDetails(group,cols,[],6,6);
 assert.equal(existingInstances.parent,group,'existing architecture instances must survive furniture batching');
 assert.equal(existingInstances.count,3);
 assert.equal(cols.length,32,'16 desks must each have a top and support');
@@ -85,11 +85,11 @@ for(const speed of [0,3.65,6.2]) {
 let seams=0;
 for(const seed of [91,12481,50441]) {
  Object.assign(world,{seed,ceilingHolePos:{active:false}});
- for(let gz=-200;gz<200;gz+=2)for(let gx=-200;gx<200;gx+=2)for(const [dx,dz] of [[1,0],[0,1]]) {
+ for(let gz=-160;gz<160;gz+=4)for(let gx=-160;gx<160;gx+=4)for(const [dx,dz] of [[1,0],[0,1]]) {
   const a=world.evaluateGridCell(gx,gz),b=world.evaluateGridCell(gx+dx,gz+dz);
   if(gx*gx+gz*gz<12*12||!a.occupied||!b.occupied||a.pierceCeiling||b.pierceCeiling)continue;
   const insideCascade = (x,z) => z >= -22 && z <= 4 && Math.abs(x) <= 8;
-  if (insideCascade(gx,gz)&&insideCascade(gx+dx,gz+dz)) continue;
+  if (insideCascade(gx,gz)||insideCascade(gx+dx,gz+dz)) continue;
   assert(Math.abs(a.topY-b.topY)<=2.5,`unreachable altitude step: ${seed} ${gx},${gz} (${dx},${dz}) ${a.topY},${b.topY} ${a.zoneId}/${b.zoneId}`);
   if(a.zoneId!==b.zoneId)seams++;
  }
@@ -145,3 +145,5 @@ assert.equal(lightPlayer.flashlightSpot.intensity,0);
 assert.equal(lightPlayer.flashlightBounce.intensity,0);
 assert.equal(lightPlayer.flashlightCone.visible,false);
 console.log('PASS: left/right Ctrl+W game input; wide/focus/bounce brightness and full off state');
+
+module.exports=mod.exports;

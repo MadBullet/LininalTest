@@ -11,6 +11,8 @@ import { ProceduralTextureLibrary } from '../graphics/ProceduralTextures';
 import { AtmosphereUniforms, applyLiminalAtmosphere } from '../graphics/AtmosphereShader';
 import { SoundEngine, SurfaceMaterial } from '../audio/SoundEngine';
 import { sampleZoneAt, sampleSubSpaceAt, ZoneId } from './ZoneSystem';
+import { isMainRoute, nearMainRoute, upperTierHeight, sampleArchitecture, sampleAnomalyRoom, ROUTE_WIDTH, mod } from './LibraryLayout';
+import { PresenceDirector, PresenceEvent } from './PresenceDirector';
 
 // Core architectural dimensions:
 // 0.90m shelf top + 1.00m clear chasm = 1.90m universal lattice pitch
@@ -96,6 +98,7 @@ export interface CellSample {
   hasIronRailing: boolean;
   zoneId: ZoneId;
   seamIntensity: number;
+  mainRoute?: boolean;
 }
 
 interface LowerSegment {
@@ -178,7 +181,17 @@ export class WorldGenerator {
   private bookThrowCooldown = 0;
   private returnThrows: Array<{delay: number; origin: THREE.Vector3; target: THREE.Vector3}> = [];
   private fragile: Array<{mesh: THREE.Mesh; col: AABBCollider; timer: number; fallen: boolean; homeY: number}> = [];
-  private paperRollGeo = new THREE.CylinderGeometry(.65, .65, 2.8, 14);
+  private presenceDirector = new PresenceDirector();
+  private presencePreviousPos: THREE.Vector3 | null = null;
+  private roomAnticipation = 0;
+  private orbitStep: {remaining:number; delay:number; phase:number} | null = null;
+  private visualPresences: Array<{mesh:THREE.Mesh; age:number; kind:PresenceEvent; origin:THREE.Vector3; seen:boolean; trace:boolean}> = [];
+  private visitedPresenceSites = new Set<string>();
+  private paperSheetGeo = this.createPaperSheetGeometry();
+  private paperEdgeMat = new THREE.MeshStandardMaterial({color:0xc5bfae,roughness:.98});
+  private dustTraceMat = new THREE.ShaderMaterial({transparent:true,depthWrite:false,
+    vertexShader:`varying vec2 vUv; void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader:`varying vec2 vUv; void main(){vec2 p=vUv;float grain=fract(sin(dot(floor(p*90.),vec2(12.9898,78.233)))*43758.5453);float edge=smoothstep(0.,.2,p.x)*smoothstep(0.,.2,1.-p.x)*smoothstep(0.,.12,p.y)*smoothstep(0.,.12,1.-p.y);float broken=.6+.4*sin(p.y*23.+sin(p.y*31.));gl_FragColor=vec4(vec3(.10,.085,.06),edge*broken*grain*.26);}`});
   private paperMat = new THREE.MeshStandardMaterial({color: 0xb2aea1, roughness: 0.98, side: THREE.DoubleSide});
   private shadowActive = false;
   private shadowRetreating = false;
@@ -220,6 +233,18 @@ export class WorldGenerator {
     this.seed = seed;
 
     this.initGeometriesAndMaterials();
+    this.paperMat.color.setHex(0xeee9df);
+    this.paperEdgeMat.color.setHex(0xeee9df);
+    this.paperEdgeMat.normalScale.set(.18,.18);
+    this.paperMat.map = this.textures.paper.map;
+    this.paperMat.normalMap = this.textures.paper.normalMap;
+    this.paperMat.roughnessMap = this.textures.paper.roughnessMap;
+    this.paperMat.normalScale.set(.32,.32);
+    this.paperEdgeMat.map = this.textures.paperEdges.map;
+    this.paperEdgeMat.normalMap = this.textures.paperEdges.normalMap;
+    this.paperEdgeMat.roughnessMap = this.textures.paperEdges.roughnessMap;
+    applyLiminalAtmosphere(this.paperMat,this.atmosphere,'none','paper');
+    applyLiminalAtmosphere(this.paperEdgeMat,this.atmosphere,'none','paper-edges');
     this.initDynamicLightPool();
     this.initPeripheralShadowFigure();
     this.scene.add(this.ceilingShaftGroup);
@@ -456,6 +481,14 @@ export class WorldGenerator {
     lipMesh.scale.set(terraceW, 0.24, 0.22);
     this.entranceGroup.add(lipMesh);
 
+    // An extended full-depth bookcase crown joins the marble threshold to the
+    // primary shelf avenue. It is not a suspended bridge across the abyss.
+    const thresholdStack=new THREE.Mesh(this.topAlignedBoxGeo,this.bookcaseMat);
+    thresholdStack.position.set(0,0,ENTRANCE_FRONT_Z-.5);
+    thresholdStack.scale.set(ROUTE_WIDTH,ABYSS_SHELF_HEIGHT,1.2);
+    this.entranceGroup.add(thresholdStack);
+    this.entranceColliders.push({minX:-ROUTE_WIDTH/2,maxX:ROUTE_WIDTH/2,minY:-90,maxY:0,minZ:ENTRANCE_FRONT_Z-1.1,maxZ:ENTRANCE_FRONT_Z+.1,surface:'wood',climbable:true});
+
     this.entranceColliders.push({
       minX: -terraceW * 0.5,
       maxX: terraceW * 0.5,
@@ -544,38 +577,60 @@ export class WorldGenerator {
   }
 
   /**
-   * Universal 9-Sector Procedural Megastructure Evaluator (ZERO lamps with notes, ZERO doors!).
+   * Universal 12-Sector Procedural Megastructure Evaluator (ZERO lamps with notes, ZERO doors!).
    */
   public evaluateGridCell(gx: number, gz: number): CellSample {
     const c = this.evaluateBaseCell(gx, gz);
     const wx = gx * GRID_PITCH, wz = FIRST_ROW_Z + gz * GRID_PITCH;
-    if (Math.hypot(wx, wz) < 18 || (gz >= -22 && gz <= 4 && Math.abs(gx) <= 8)) return c;
-    const sub = sampleSubSpaceAt(wx, wz, this.seed);
-    const lx = ((gx % 16) + 16) % 16 - 8, lz = ((gz % 16) + 16) % 16 - 8;
-    if (sub === 'shaft_well' && Math.abs(lx) < 3 && Math.abs(lz) < 3) { c.occupied = false; c.ceilingBottomY = null; }
-    if (sub === 'fallen_ramp' && c.occupied && !c.pierceCeiling) c.topY += lx * 0.16;
-    if (sub === 'overlook_balcony' && Math.abs(lx) < 3) { c.occupied = lz < -3; c.widePlatform = true; c.pierceCeiling = false; }
-    if (['monolith_collapse', 'paper_bindery', 'reading_amphitheater'].includes(c.zoneId)) { c.isDeepTerrace = false; c.isBookFloor = false; c.isCatalogCabinet = false; c.hasIronRailing = false; c.slideBeamBottomY = null; }
-    if (c.zoneId === 'monolith_collapse') { c.widePlatform = false; c.occupied = gx % 4 === 0 || gz % 5 === 0; c.pierceCeiling = gx % 8 === 0; c.topY = -2 + Math.sin(gz * .3); }
-    if (c.zoneId === 'paper_bindery') { c.widePlatform = false; c.occupied = gx % 3 === 0 || gz % 4 === 0; c.pierceCeiling = gx % 9 === 0; c.topY = -1 + Math.floor(lz / 4) * .3; }
-    if (c.zoneId === 'reading_amphitheater') { const r = Math.floor(Math.hypot(lx, lz)); c.occupied = r >= 3; c.pierceCeiling = false; c.widePlatform = true; c.topY = -4 + Math.floor(r / 2) * .65; c.ceilingBottomY = 17 + Math.floor(r / 2); }
-    // All zones share one smooth altitude datum. Zone-local heights are relief,
-    // not absolute elevations: the old -1/-4m new zones could border -14m stacks.
-    const datum = this.sampleMacroElevation(gx, gz, Math.hypot(wx, wz - ENTRANCE_FRONT_Z));
-    const relief = c.zoneId === 'monolith_collapse' ? Math.sin(gz * .3) * .5
-      : c.zoneId === 'paper_bindery' ? Math.sin(gz * .12) * .4
-      : c.zoneId === 'reading_amphitheater' ? Math.floor(Math.hypot(lx,lz) / 2) * .32 : clamp((c.topY - datum) * .35, -.75, .75);
-    c.topY = datum + relief;
-    // Feather the preserved entrance cascade into the side stacks rather than
-    // introducing a new cliff where its original stepped profile ends.
-    const cascadeDistance = Math.max(Math.abs(gx) - 8, -22 - gz, gz - 4, 0);
-    if (cascadeDistance > 0 && cascadeDistance < 12) {
-      const edge = this.evaluateBaseCell(clamp(gx, -8, 8), clamp(gz, -22, 4));
-      c.topY = lerp(edge.topY, c.topY, smoothRange(0, 12, cascadeDistance));
+    const route = isMainRoute(gx,gz);
+    const entranceTerrace = wz > ENTRANCE_FRONT_Z-.3 && wz < 10.9 && Math.abs(wx)<9.7;
+    if(entranceTerrace || (!nearMainRoute(gx,gz,2) && (Math.hypot(wx,wz)<18 || (gz>=-22&&gz<=4&&Math.abs(gx)<=8)))) return c;
+    const zone = sampleZoneAt(wx,wz,this.seed);
+    const primaryArchitecture = sampleArchitecture(c.zoneId,gx,gz);
+    const secondary = sampleArchitecture(zone.secondary,gx,gz);
+    // Interleave structural bays through the same transition band as the light/fog.
+    const architecture = hash2i(Math.floor(gx/3),Math.floor(gz/3),this.seed+18221)<zone.blend ? secondary:primaryArchitecture;
+    const room = sampleAnomalyRoom(gx,gz,this.seed);
+    const sub = sampleSubSpaceAt(wx,wz,this.seed);
+    const datum = -Math.min(13,Math.max(0,Math.hypot(wx,wz-ENTRANCE_FRONT_Z)-4)*.055) + upperTierHeight(gx,gz);
+    c.occupied = architecture.occupied || architecture.wall;
+    c.pierceCeiling = architecture.wall;
+    c.widePlatform = architecture.broad && !(sub==='fallen_ramp'&&!nearMainRoute(gx,gz,3));
+    c.topY = datum + (nearMainRoute(gx,gz,2) ? 0 : architecture.relief);
+    c.ceilingBottomY = architecture.ceiling === null ? null : datum + lerp(architecture.ceiling,secondary.ceiling ?? architecture.ceiling,zone.seamIntensity*.45);
+    c.slideBeamBottomY = null;
+    c.isDeepTerrace = false;
+    c.isBookFloor = c.zoneId === 'pale_birch_vault' && !route && !c.pierceCeiling;
+    c.isCatalogCabinet = c.zoneId === 'catalog_well';
+    if(nearMainRoute(gx,gz,1)) c.pierceCeiling=false;
+    c.hasIronRailing = c.zoneId === 'cathedral_atrium' && !nearMainRoute(gx,gz,2);
+    c.hasFluorescentTube = c.zoneId==='fluorescent_void' && mod(gx,6)===3 && mod(gz,8)===2;
+    c.hasOpenLatticeTruss = c.zoneId === 'lattice_canopy';
+    if(sub==='shaft_well' && mod(gx,24)>8 && mod(gx,24)<15 && mod(gz,24)>8 && mod(gz,24)<15) c.occupied=false;
+    if(sub==='overlook_balcony' && mod(gx,24)<5 && mod(gz,24)>14) {c.occupied=true;c.widePlatform=true;c.pierceCeiling=false;}
+    // A doorway-free anomaly room is reached from the neighbouring main crown.
+    const approach = room && Math.abs(gz-room.gz)<=1 && gx>=room.gx-12 && gx<=room.gx;
+    if(room?.inside || approach) {
+      c.occupied=true;c.pierceCeiling=false;c.widePlatform=true;c.isBookFloor=false;
+      c.topY=datum;c.ceilingBottomY=datum+20;c.hasFluorescentTube=false;
     }
-    // Regular side lanes are crowns of the existing stacks, never bridges.
-    // Preserve all intentional void cells, including the amphitheater's central pit.
-    if (c.occupied && (Math.abs(gx % 6) === 1 || Math.abs(gz % 6) === 1)) c.pierceCeiling = false;
+    if(c.zoneId==='tilted_subsidence' && !nearMainRoute(gx,gz,3) && !room?.inside && c.occupied && !c.pierceCeiling && mod(gx,8)===5 && mod(gz,8)===5) c.slideBeamBottomY=c.topY+1.08;
+    c.mainRoute = route || Boolean(approach) || Boolean(room?.inside);
+    if(c.mainRoute) {
+      c.occupied=true;c.pierceCeiling=false;c.widePlatform=true;c.isBookFloor=false;
+      c.topY=datum;c.slideBeamBottomY=null;
+      c.orientation = mod(gx,24)===0 ? 'Z':'X';
+      c.hasIronRailing=false;
+    }
+    // Keep the entrance's original one-metre cascade, with a broad feathered join.
+    const cascadeDistance=Math.max(Math.abs(gx)-8,-22-gz,gz-4,0);
+    if(!nearMainRoute(gx,gz,2) && !c.mainRoute && cascadeDistance>0&&cascadeDistance<12) {
+      const edge=this.evaluateBaseCell(clamp(gx,-8,8),clamp(gz,-22,4));
+      c.topY=lerp(clamp(edge.topY,c.topY-1.2,c.topY+1.2),c.topY,smoothRange(0,12,cascadeDistance));
+    }
+    if(this.ceilingHolePos.active && Math.abs(wx-this.ceilingHolePos.x)<3.4 && Math.abs(wz-this.ceilingHolePos.z)<3.4) {
+      c.ceilingBottomY=null;c.hasOpenLatticeTruss=false;c.hasFluorescentTube=false;
+    }
     return c;
   }
 
@@ -1347,9 +1402,13 @@ export class WorldGenerator {
     camForward: THREE.Vector3,
     camRight: THREE.Vector3,
     dt: number,
-    time: number
+    time: number,
+    active = true
   ): void {
-    this.updateLooseObjects(dt, playerPos, camRight);
+    if(active) {
+      this.updatePresence(dt,playerPos,camForward,camRight);
+      this.updateLooseObjects(dt, playerPos, camRight);
+    }
     const centerCx = Math.floor(playerPos.x / CHUNK_SIZE);
     const centerCz = Math.floor((playerPos.z - FIRST_ROW_Z) / CHUNK_SIZE);
 
@@ -1425,14 +1484,14 @@ export class WorldGenerator {
       this.farSuperChunks.set(key, this.buildFarSuperChunk(scx, scz));
     }
 
-    this.updateLightsShiftsAndShadows(playerPos, camForward, camRight, dt, time);
+    if(active) this.updateLightsShiftsAndShadows(playerPos, camForward, camRight, dt, time);
   }
 
   public preloadAround(pos: THREE.Vector3): void {
     const fwd = new THREE.Vector3(0, 0, -1);
     const right = new THREE.Vector3(1, 0, 0);
     for (let pass = 0; pass < 25; pass++) {
-      this.update(pos, fwd, right, 0.016, 0);
+      this.update(pos, fwd, right, 0.016, 0, false);
     }
   }
 
@@ -1440,6 +1499,12 @@ export class WorldGenerator {
     for (const b of this.projectiles) this.scene.remove(b.mesh);
     this.projectiles = [];
     this.returnThrows = [];
+    this.presenceDirector = new PresenceDirector();
+    this.presencePreviousPos = null;
+    this.visitedPresenceSites.clear();
+    for(const v of this.visualPresences) this.scene.remove(v.mesh);
+    this.visualPresences=[];
+    this.orbitStep=null;
     this.seed = newSeed;
     this.setCeilingBreakthroughHole(false);
     this.shadowActive = false;
@@ -1557,7 +1622,7 @@ export class WorldGenerator {
           continue;
         }
 
-        const crossWidth = c.widePlatform ? GRID_PITCH + 0.03 : SHELF_WIDTH;
+        const crossWidth = c.mainRoute ? ROUTE_WIDTH : c.widePlatform ? GRID_PITCH + 0.03 : SHELF_WIDTH;
         let runLen = 1;
 
         if (c.orientation === 'X') {
@@ -1570,9 +1635,10 @@ export class WorldGenerator {
               !next.isBookFloor &&
               next.orientation === 'X' &&
               next.widePlatform === c.widePlatform &&
+              next.mainRoute === c.mainRoute &&
               next.pierceCeiling === c.pierceCeiling &&
               next.isCatalogCabinet === c.isCatalogCabinet &&
-              Math.abs(next.topY - c.topY) < 0.09
+              Math.abs(next.topY - c.topY) < (c.mainRoute ? 0.00001 : 0.09)
             ) {
               consumed[lz][lx + runLen] = true;
               runLen++;
@@ -1619,9 +1685,10 @@ export class WorldGenerator {
               !next.isBookFloor &&
               next.orientation === 'Z' &&
               next.widePlatform === c.widePlatform &&
+              next.mainRoute === c.mainRoute &&
               next.pierceCeiling === c.pierceCeiling &&
               next.isCatalogCabinet === c.isCatalogCabinet &&
-              Math.abs(next.topY - c.topY) < 0.09
+              Math.abs(next.topY - c.topY) < (c.mainRoute ? 0.00001 : 0.09)
             ) {
               consumed[lz + runLen][lx] = true;
               runLen++;
@@ -1794,7 +1861,7 @@ export class WorldGenerator {
 
         // Zone 9 Protruding Climbable Index Drawers jutting out of tall catalog walls!
         const gHash = hash2i(Math.round(seg.cx * 7), Math.round(seg.cz * 7), this.seed + 3319);
-        if (seg.isCatalog && (seg.pierceCeiling || seg.topY > -2.0) && gHash < 0.48) {
+        if (!nearMainRoute(Math.round(seg.cx/GRID_PITCH),Math.round((seg.cz-FIRST_ROW_Z)/GRID_PITCH),2) && seg.isCatalog && (seg.pierceCeiling || seg.topY > -2.0) && gHash < 0.48) {
           const baseH = this.getLocalShelfReferenceY(seg.cx, seg.cz);
           for (let step = 0; step < 3; step++) {
             const dy = baseH + 0.75 + step * 1.15;
@@ -2179,6 +2246,8 @@ export class WorldGenerator {
 
     for (let i = 0; i < walkableSegs.length; i++) {
       const seg = walkableSegs[i];
+      const routeGx=Math.round(seg.cx/GRID_PITCH), routeGz=Math.round((seg.cz-FIRST_ROW_Z)/GRID_PITCH);
+      if (nearMainRoute(routeGx,routeGz,2) || sampleAnomalyRoom(routeGx,routeGz,this.seed)?.inside) continue;
       const h = hash2i(Math.round(seg.cx * 10), Math.round(seg.cz * 10), this.seed + 719);
 
       if (h < 0.56) {
@@ -2307,7 +2376,7 @@ export class WorldGenerator {
     group: THREE.Group,
     plaques: SwayingPlaque[]
   ): void {
-    const baseY = this.sampleMacroElevation(startGx + 6, startGz + 6, 120);
+    const baseY = this.evaluateGridCell(startGx + 6, startGz + 6).topY;
 
     // Spawn 1-2 hanging cast-iron plaques suspended from wall brackets along the atrium gallery!
     for (let i = 0; i < 2; i++) {
@@ -2385,7 +2454,8 @@ export class WorldGenerator {
       rotX: number;
     }> = [];
 
-    const tiers = [9.4, 14.2];
+    const base=this.evaluateGridCell(startGx+6,startGz+6).topY;
+    const tiers = [base+11.4, base+16.2];
     for (const ty of tiers) {
       for (let i = 0; i < 3; i++) {
         const zLine = FIRST_ROW_Z + (startGz + i * 4 + 1) * GRID_PITCH;
@@ -2556,7 +2626,9 @@ export class WorldGenerator {
     for (const chunk of this.nearChunks.values()) {
       // Gentle draft sway on hanging cast-iron sector plaques
       for (const plq of chunk.plaques) {
-        plq.pivot.rotation.z = Math.sin(time * 1.25 + plq.phase) * 0.032;
+        const p = plq.pivot.position;
+        const room=sampleAnomalyRoom(p.x/GRID_PITCH,(p.z-FIRST_ROW_Z)/GRID_PITCH,this.seed);
+        plq.pivot.rotation.z = room?.inside ? 0 : Math.sin(time * 1.25 + plq.phase) * 0.032;
       }
 
       // 1. Overhead Fluorescent Fixtures: Flickering + Clicking OFF behind player's back!
@@ -2623,7 +2695,7 @@ export class WorldGenerator {
       for (const wn of chunk.whispers) {
         wn.cooldown -= dt;
         const d2 = wn.pos.distanceToSquared(playerPos);
-        if (d2 < 9.5 * 9.5 && wn.cooldown <= 0) {
+        if (this.presenceDirector.intensity > .65 && this.roomAnticipation < .5 && d2 < 9.5 * 9.5 && wn.cooldown <= 0) {
           wn.cooldown = 16.0 + Math.random() * 18.0;
           toVec.subVectors(wn.pos, playerPos).normalize();
           const pan = toVec.dot(camRight);
@@ -2650,7 +2722,7 @@ export class WorldGenerator {
           if (nextPos.distanceTo(playerPos) < 2.6) continue;
 
           mut.behindTimer += dt;
-          if (mut.behindTimer > 0.65 && this.globalRealityShiftCooldown <= 0) {
+          if (this.presenceDirector.intensity > .7 && mut.behindTimer > 2.5 && this.globalRealityShiftCooldown <= 0) {
             this.globalRealityShiftCooldown = 11.0 + Math.random() * 11.0;
             mut.stateB = !mut.stateB;
             mut.seenCurrentState = false;
@@ -2674,7 +2746,7 @@ export class WorldGenerator {
             this.insertColliderIntoGrid(mut.collider);
 
             const pan = toVec.dot(camRight);
-            this.sound.playSubtleShiftBehind(pan);
+            this.sound.playBookRustleVariant(4,pan);
           }
         }
       }
@@ -2715,6 +2787,7 @@ export class WorldGenerator {
     horizFwd.normalize();
 
     if (!this.shadowActive) {
+      if (this.presenceDirector.intensity < .5) return;
       this.shadowSpawnCooldown -= dt;
       if (this.shadowSpawnCooldown > 0) return;
 
@@ -2877,8 +2950,102 @@ export class WorldGenerator {
     }
   }
 
+  private createPaperSheetGeometry(): THREE.BufferGeometry {
+    const geo=new THREE.PlaneGeometry(1.2,2.1,12,18);
+    const p=geo.attributes.position;
+    for(let i=0;i<p.count;i++) {
+      const x=p.getX(i), y=p.getY(i);
+      p.setZ(i,.08*Math.sin(x*4+y*2)+.10*Math.pow(Math.abs(y)/1.05,5));
+      p.setX(i,x+.018*Math.sin(y*17));
+    }
+    geo.computeVertexNormals(); return geo;
+  }
+
+  public getRoomAnticipation(): number { return this.roomAnticipation; }
+
+  private updatePresence(dt:number, player:THREE.Vector3, forward:THREE.Vector3, right:THREE.Vector3): void {
+    const moving=this.presencePreviousPos ? player.distanceToSquared(this.presencePreviousPos)>dt*dt*.12 : false;
+    if(!this.presencePreviousPos) this.presencePreviousPos=player.clone();
+    this.presencePreviousPos.copy(player);
+    const gx=player.x/GRID_PITCH,gz=(player.z-FIRST_ROW_Z)/GRID_PITCH;
+    const room=sampleAnomalyRoom(gx,gz,this.seed);
+    const target=room?.anticipation ?? 0;
+    this.roomAnticipation=lerp(this.roomAnticipation,target,1-Math.exp(-dt*.7));
+    this.sound.setPresenceContext(this.presenceDirector.intensity,this.roomAnticipation,Boolean(room?.inside));
+    const events=this.presenceDirector.update(dt,moving);
+    for(const event of events) {
+      if(this.roomAnticipation>.5) continue;
+      if(event==='extra_step') this.sound.playFootstepRustleVariant(2,(Math.random()<.5?-1:1)*.7);
+      else if(event==='orbit_steps') this.orbitStep={remaining:4,delay:.9,phase:Math.random()*6.28};
+      else if(event==='peripheral') this.shadowSpawnCooldown=0;
+      else this.spawnVisualPresence(event,player,forward,right);
+    }
+    if(this.roomAnticipation>.5) this.orbitStep=null;
+    if(this.orbitStep) {
+      const orbit=this.orbitStep;orbit.delay-=dt;
+      if(orbit.delay<=0) {
+        this.sound.playFootstepRustleVariant(orbit.remaining%6,Math.sin(orbit.phase));
+        orbit.phase+=1.15;orbit.delay=.75+Math.random()*.55;orbit.remaining--;
+        if(orbit.remaining===0) this.orbitStep=null;
+      }
+    }
+    for(let i=this.visualPresences.length-1;i>=0;i--) {
+      const v=this.visualPresences[i];v.age+=dt;
+      const distance=player.distanceTo(v.origin);
+      if(v.trace) {
+        if(distance>10) v.seen=true;
+        v.mesh.visible=v.seen;
+      } else if(v.kind==='paper_flutter') {
+        v.mesh.position.y=v.origin.y+Math.sin(Math.min(v.age/5,1)*Math.PI)*.55;
+        v.mesh.rotation.x=-1.2+Math.sin(v.age*1.5)*.18;
+      } else {
+        v.mesh.position.z=v.origin.z-Math.min(v.age/4,1)*.4;
+        v.mesh.scale.z=.28*Math.max(.015,1-v.age/4);
+      }
+      if(v.age>(v.trace?240:6)||distance>90) {this.scene.remove(v.mesh);this.visualPresences.splice(i,1);}
+    }
+  }
+
+  private spawnVisualPresence(kind:PresenceEvent, player:THREE.Vector3, forward:THREE.Vector3, right:THREE.Vector3): void {
+    if(this.visualPresences.length>=16) return;
+    const side=Math.random()<.5?-1:1;
+    const target=kind==='dust_trace' ? player.clone() : player.clone().addScaledVector(forward,10).addScaledVector(right,side*7);
+    let gx=Math.round(target.x/GRID_PITCH),gz=Math.round((target.z-FIRST_ROW_Z)/GRID_PITCH);
+    let cell=this.evaluateGridCell(gx,gz);
+    if(kind==='book_recede') {
+      let found=false;
+      for(let dz=-3;dz<=3&&!found;dz++) for(let dx=-3;dx<=3;dx++) {
+        const c=this.evaluateGridCell(gx+dx,gz+dz);
+        if(c.occupied&&c.pierceCeiling) {gx+=dx;gz+=dz;cell=c;found=true;break;}
+      }
+      if(!found) return;
+    }
+    if(!cell.occupied||(cell.pierceCeiling&&kind!=='book_recede')||Math.abs(cell.topY-player.y)>4) return;
+    const key=`${gx},${gz}:${kind}`;
+    if(this.visitedPresenceSites.has(key)) return;
+    this.visitedPresenceSites.add(key);
+    // Bound session history, even over an infinitely streamed world.
+    if(this.visitedPresenceSites.size>256) this.visitedPresenceSites.delete(this.visitedPresenceSites.values().next().value!);
+    const trace=kind==='dust_trace';
+    const mesh=new THREE.Mesh(kind==='paper_flutter'?this.paperSheetGeo:this.centerBoxGeo,
+      trace?this.dustTraceMat:kind==='book_recede'?this.bookPropMat:this.paperMat);
+    mesh.position.set(gx*GRID_PITCH,cell.topY+(trace?.012:.2),FIRST_ROW_Z+gz*GRID_PITCH);
+    if(trace) {mesh.scale.set(.7,.008,1.6);mesh.rotation.y=.35;mesh.visible=false;}
+    else if(kind==='book_recede') {
+      mesh.scale.set(.12,.32,.28);
+      mesh.position.y=player.y+1.1;
+      mesh.position.z+=GRID_PITCH*.5+.08;
+    }
+    else {mesh.scale.set(.35,.35,.35);mesh.rotation.x=-1.2;}
+    this.scene.add(mesh);
+    this.visualPresences.push({mesh,origin:mesh.position.clone(),age:0,kind,seen:false,trace});
+    if(!trace) this.sound.playBookRustleVariant(kind==='book_recede'?0:3,side*.6);
+  }
+
   public getAnomalyIntensity(pos: THREE.Vector3): number {
-    return this.shadowActive ? clamp(1 - pos.distanceTo(this.shadowGroup.position) / 30, 0, 0.85) : 0;
+    const room=sampleAnomalyRoom(pos.x/GRID_PITCH,(pos.z-FIRST_ROW_Z)/GRID_PITCH,this.seed);
+    const roomDistortion=room?.kind==='suspended_angles' ? room.anticipation*.12 : 0;
+    return Math.max(roomDistortion,this.shadowActive ? clamp(1-pos.distanceTo(this.shadowGroup.position)/30,0,.85):0);
   }
 
   public throwBook(origin: THREE.Vector3, direction: THREE.Vector3, returning = false): void {
@@ -2965,29 +3132,38 @@ export class WorldGenerator {
       const gx = gx0 + x, gz = gz0 + z, c = this.evaluateGridCell(gx,gz);
       const wx = gx * GRID_PITCH, wz = FIRST_ROW_Z + gz * GRID_PITCH;
       const h = hash2i(gx,gz,this.seed + 945);
-      if (c.zoneId === 'paper_bindery' && c.occupied && !c.pierceCeiling) {
-        // Giant uncut rolls and suspended drying sheets; no chairs or lit beacons.
-        const roll = new THREE.Mesh(this.paperRollGeo, this.paperMat);
-        roll.position.set(wx, c.topY + 1.4, wz); group.add(roll);
-        const rollCol: AABBCollider = {minX:wx-.65,maxX:wx+.65,minY:c.topY,maxY:c.topY+2.8,minZ:wz-.65,maxZ:wz+.65,surface:'wood',climbable:true};
-        colliders.push(rollCol); this.insertColliderIntoGrid(rollCol);
-        box(wx + 1, c.topY + .3, wz, .7,.6,1.2,this.ironMat,true);
-        box(wx + 1, c.topY + 1.7, wz, .7,.15,1.2,this.ironMat,true);
-        const pivot = new THREE.Group(); pivot.position.set(wx,10+h*2,wz); group.add(pivot);
-        const sheet = new THREE.Mesh(this.centerBoxGeo,this.paperMat); sheet.position.y=-1.4; sheet.scale.set(1.6,2.8,.018); pivot.add(sheet); plaques.push({pivot,phase:h*6.28});
+      if (c.zoneId === 'paper_bindery' && c.occupied && !c.pierceCeiling && !nearMainRoute(gx,gz,2) && !c.mainRoute) {
+        // Oversized uncut paper: many offset thin layers, never cylinder placeholders.
+        for(let layer=0;layer<7;layer++) {
+          const sheet=box(wx+Math.sin(layer*2.7+h)*.06,c.topY+.045+layer*.085,wz+Math.cos(layer+h)*.04,1.35,.09,.95,this.paperEdgeMat,true);
+          sheet.rotation.y=(layer%2 ? 1:-1)*.018;
+        }
+        const topSheet=new THREE.Mesh(this.paperSheetGeo,this.paperMat);
+        topSheet.position.set(wx,c.topY+.61,wz);
+        topSheet.rotation.set(-Math.PI/2,.025,.02);topSheet.scale.set(1.1,.46,.5);
+        group.add(topSheet);
+        box(wx+1.7,c.topY+.35,wz,.65,.7,1.1,this.ironMat,true);
+        box(wx+1.7,c.topY+1.65,wz,.65,.13,1.1,this.ironMat,true);
+        const pivot=new THREE.Group();pivot.position.set(wx,c.topY+7+h*2,wz);group.add(pivot);
+        for(let j=0;j<3;j++) {
+          const sheet=new THREE.Mesh(this.paperSheetGeo,this.paperMat);
+          sheet.position.set(j*.75-.75,-1.2,j*.12);sheet.rotation.y=(j-1)*.25;
+          pivot.add(sheet);
+        }
+        plaques.push({pivot,phase:h*6.28});
       }
-      if (c.zoneId === 'reading_amphitheater' && c.occupied) {
+      if (c.zoneId === 'reading_amphitheater' && c.occupied && !nearMainRoute(gx,gz,2) && !c.mainRoute) {
         box(wx,c.topY+.78,wz,1.5,.12,.55,this.woodMat,true);
         box(wx,c.topY+.4,wz,.12,.8,.4,this.woodMat,true);
         box(wx,c.topY+1,wz,.035,.4,.035,this.ironMat);
         box(wx,c.topY+1.24,wz,.42,.12,.22,this.ironMat);
       }
-      if (c.zoneId === 'monolith_collapse' && h > .65) {
+      if (c.zoneId === 'monolith_collapse' && h > .65 && !nearMainRoute(gx,gz,3) && !c.mainRoute) {
         // Leaning upper masses stop well above the traversable crowns; no false AABB walls.
-        const m = box(wx,23,wz,1.7,35,2.5,this.bookcaseMat);
+        const m = box(wx,c.topY+26,wz,3.8,34,4.2,this.bookcaseMat);
         m.rotation.z = (.244 + h*.28) * (h > .82 ? 1 : -1);
       }
-      if (c.occupied && !c.pierceCeiling && !c.widePlatform && c.orientation === 'Z' && !this.evaluateGridCell(gx + 1, gz).occupied && h < .16 && Math.hypot(wx,wz) > 48) {
+      if (!nearMainRoute(gx,gz,3) && !c.mainRoute && c.occupied && !c.pierceCeiling && !c.widePlatform && c.orientation === 'Z' && !this.evaluateGridCell(gx + 1, gz).occupied && h < .16 && Math.hypot(wx,wz) > 48) {
         const mesh = box(wx+.8,c.topY-.07,wz, .85,.12,.62,this.woodMat);
         mesh.rotation.z=.025; // weathered, visibly sagging cantilever, not a bridge
         const col: AABBCollider = {minX:wx+.38,maxX:wx+1.22,minY:c.topY-.14,maxY:c.topY,minZ:wz-.31,maxZ:wz+.31,surface:'wood',climbable:true};
@@ -2995,6 +3171,64 @@ export class WorldGenerator {
         this.fragile.push({mesh,col,timer:-1,fallen:false,homeY:c.topY});
       }
     }
+    // Architectural identity is expressed in large masses and negative space.
+    // Main crowns are kept furniture-free; all decorative overhangs clear them.
+    const midGx=gx0+6, midGz=gz0+6, mid=this.evaluateGridCell(midGx,midGz);
+    const mx=midGx*GRID_PITCH,mz=FIRST_ROW_Z+midGz*GRID_PITCH,y=mid.topY;
+    if(mid.zoneId==='enclosed_portals') {
+      for(let k=-1;k<=1;k++) box(mx+k*5.7,y+4.8,mz,1.2,1.1,CHUNK_SIZE,this.bookcaseMat);
+    } else if(mid.zoneId==='lattice_canopy') {
+      for(let k=-1;k<=1;k++) {box(mx+k*7,y+12,mz,.45,.65,CHUNK_SIZE,this.woodMat);box(mx,y+16,mz+k*7,CHUNK_SIZE,.65,.45,this.woodMat);}
+    } else if(mid.zoneId==='vertigo_canyon') {
+      // A narrow shelf canyon opens sideways onto a much larger, visible volume.
+      box(mx-9,y+18,mz,1.6,36,CHUNK_SIZE-6,this.bookcaseMat,true);
+      box(mx+9,y+18,mz,1.6,36,CHUNK_SIZE-6,this.bookcaseMat,true);
+    } else if(mid.zoneId==='pale_birch_vault') {
+      for(let k=-1;k<=1;k++) {box(mx+k*6,y+10,mz,.35,.4,CHUNK_SIZE,this.woodMat);box(mx,y+10,mz+k*6,CHUNK_SIZE,.4,.35,this.woodMat);}
+    } else if(mid.zoneId==='cathedral_atrium') {
+      for(const side of [-1,1]) box(mx+side*9,y+17,mz,1.4,34,1.4,this.bookcaseMat,true);
+      box(mx,y+32,mz,19,.8,1.5,this.bookcaseMat);
+    } else if(mid.zoneId==='tilted_subsidence') {
+      for(const side of [-1,1]) {const rib=box(mx+side*9,y+10,mz,.8,18,1.2,this.bookcaseMat);rib.rotation.z=side*.16;}
+    } else if(mid.zoneId==='catalog_well') {
+      for(let k=-1;k<=1;k++) box(mx+k*6,y+6,mz,.9,1.4,CHUNK_SIZE,this.catalogMat);
+    } else if(mid.zoneId==='fluorescent_void') {
+      for(let k=-1;k<=1;k++) box(mx,y+8,mz+k*7,CHUNK_SIZE,1.2,.55,this.bookcaseMat);
+    }
+    // Visible book-built risers on the traversable upper terraces. Tops remain
+    // flush with the physical crown, so the new dressing cannot trip the player.
+    for(let z=0;z<CHUNK_CELLS;z++) for(let x=0;x<CHUNK_CELLS;x++) {
+      const gx=gx0+x,gz=gz0+z;
+      if(!isMainRoute(gx,gz)||upperTierHeight(gx,gz)<.5) continue;
+      const c=this.evaluateGridCell(gx,gz);
+      if(!c.mainRoute) continue;
+      const alongZ=mod(gx,24)===0;
+      for(let j=0;j<8;j++) {
+        const book=box(gx*GRID_PITCH+(alongZ?(j-3.5)*.32:0),c.topY-.065,FIRST_ROW_Z+gz*GRID_PITCH+(alongZ?0:(j-3.5)*.32),.13,alongZ?.30:.45,alongZ?.45:.30,this.bookPropMat);
+        book.rotation.z=Math.PI/2; // cloth cover faces upward, page layers form the riser
+      }
+    }
+    const room=sampleAnomalyRoom(gx0+6,gz0+6,this.seed);
+    if(room && room.gx>=gx0 && room.gx<gx0+CHUNK_CELLS && room.gz>=gz0 && room.gz<gz0+CHUNK_CELLS) {
+      const base=this.evaluateGridCell(room.gx,room.gz).topY;
+      const rx=room.gx*GRID_PITCH,rz=FIRST_ROW_Z+room.gz*GRID_PITCH;
+      // Only static, high structures: the player's floor is never shifted.
+      for(let i=0;i<7;i++) {
+        const angle=i/7*Math.PI*2;
+        const bx=rx+Math.cos(angle)*8,bz=rz+Math.sin(angle)*8;
+        const mass=box(bx,base+11+i*.6,bz,2.1,9,2.1,this.bookcaseMat);
+        if(room.kind==='convergence') {mass.rotation.z=Math.cos(angle)*.48;mass.rotation.x=Math.sin(angle)*.48;}
+        else if(room.kind==='suspended_angles') {mass.rotation.set(i*.18,.3+i*.4,.35);}
+        else {mass.rotation.x=Math.PI;box(bx,base+7,bz,2.7,.15,1.0,this.woodMat);box(bx,base+8,bz,.2,2,.7,this.woodMat);}
+      }
+      box(rx,base+18,rz,20,.6,20,this.ceilingMat);
+      for(let j=0;j<5;j++) {
+        const sheet=new THREE.Mesh(this.paperSheetGeo,this.paperMat);
+        sheet.position.set(rx+(j-2)*2.2,base+6+j*.3,rz+4);
+        sheet.rotation.y=j*.35;group.add(sheet); // deliberately no sway registration
+      }
+    }
+
     // Static desk/press/monolith parts share geometry and material: one draw per
     // material rather than hundreds of individual objects in each loaded area.
     const dynamic = new Set(this.fragile.map(f => f.mesh));
@@ -3047,7 +3281,7 @@ export class WorldGenerator {
   }
 
   private disposeGroupInstanced(grp: THREE.Group): void {
-    const shared = new Set<THREE.BufferGeometry>([this.topAlignedBoxGeo, this.bottomAlignedBoxGeo, this.centerBoxGeo, this.paperRollGeo]);
+    const shared = new Set<THREE.BufferGeometry>([this.topAlignedBoxGeo, this.bottomAlignedBoxGeo, this.centerBoxGeo, this.paperSheetGeo]);
     const disposed = new Set<THREE.BufferGeometry>();
     grp.traverse((obj) => {
       if (obj instanceof THREE.InstancedMesh) obj.dispose();

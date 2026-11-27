@@ -8,6 +8,8 @@ export interface PBRTextureSet {
 }
 
 export interface ProceduralTextureLibrary {
+  paper: PBRTextureSet;
+  paperEdges: PBRTextureSet;
   bookcase: PBRTextureSet;
   ceilingBooks: PBRTextureSet;
   wood: PBRTextureSet;
@@ -911,8 +913,30 @@ function createSectorPlaqueTextures(): THREE.CanvasTexture[] {
   });
 }
 
+/** Fibre/crease albedo and layered cut edges, with actual PBR micro-relief. */
+export function createPaperTextures(maxAnisotropy: number, edges = false): PBRTextureSet {
+  const size = 512, random = mulberry32(edges ? 51813 : 51803);
+  const rgba = new Uint8Array(size*size*4), height = new Float32Array(size*size), rough = new Float32Array(size*size);
+  for(let y=0;y<size;y++) for(let x=0;x<size;x++) {
+    const i=y*size+x, fibre=random();
+    const crease=Math.pow(Math.max(0,Math.cos((x+y*.13)*.048)),28)*.13;
+    const layer=edges ? ((y%5===0 ? -.17 : .025)+Math.sin(x*.035+y*.7)*.018) : 0;
+    const foxing=Math.max(0,valueNoise2D(x*.045,y*.045,919)-.64)*.45;
+    const v=clamp(.77+(fibre-.5)*.10-crease+layer-foxing,.34,.94);
+    rgba[i*4]=Math.round(v*255); rgba[i*4+1]=Math.round(v*.974*255); rgba[i*4+2]=Math.round(v*.898*255); rgba[i*4+3]=255;
+    height[i]=.5+(fibre-.5)*.09-crease*.8+layer*.6;
+    rough[i]=.9+fibre*.09;
+  }
+  const map=new THREE.DataTexture(rgba,size,size,THREE.RGBAFormat);
+  map.colorSpace=THREE.SRGBColorSpace; map.wrapS=map.wrapT=THREE.RepeatWrapping;
+  map.magFilter=THREE.LinearFilter;map.minFilter=THREE.LinearMipmapLinearFilter;map.generateMipmaps=true;map.anisotropy=maxAnisotropy;map.needsUpdate=true;
+  return {map,...heightToNormalAndRoughness(height,rough,size,2.2,maxAnisotropy)};
+}
+
 export function createProceduralTextureLibrary(renderer: THREE.WebGLRenderer): ProceduralTextureLibrary {
   const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 8);
+  const paper = createPaperTextures(maxAniso);
+  const paperEdges = createPaperTextures(maxAniso, true);
   const bookcase = createBookcaseTextures(maxAniso);
   const ceilingBooks = createCeilingBookTextures(maxAniso);
   const wood = createWoodTextures(maxAniso);
@@ -925,6 +949,7 @@ export function createProceduralTextureLibrary(renderer: THREE.WebGLRenderer): P
   const dustMote = createDustMoteTexture();
 
   return {
+    paper, paperEdges,
     bookcase,
     ceilingBooks,
     wood,
@@ -936,6 +961,7 @@ export function createProceduralTextureLibrary(renderer: THREE.WebGLRenderer): P
     flashlightCookie,
     dustMote,
     dispose() {
+      for (const p of [paper,paperEdges]) {p.map.dispose();p.normalMap.dispose();p.roughnessMap.dispose();}
       bookcase.map.dispose();
       bookcase.normalMap.dispose();
       bookcase.roughnessMap.dispose();

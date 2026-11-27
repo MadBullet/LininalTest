@@ -616,7 +616,7 @@ class LiminalLibraryGame {
       this.camera.rotation.set(-0.045, Math.sin(this.elapsedTime * 0.2) * 0.025, 0, 'YXZ');
       this.camera.getWorldDirection(this.camForward);
       this.camRight.crossVectors(this.camForward, THREE.Object3D.DEFAULT_UP).normalize();
-      this.world.update(this.player.feetPos, this.camForward, this.camRight, dt, this.elapsedTime);
+      this.world.update(this.player.feetPos, this.camForward, this.camRight, dt, this.elapsedTime, false);
     }
 
     this.updateZoneAtmosphereAndAudio(dt);
@@ -631,5 +631,7 @@ class LiminalLibraryGame {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
-  new LiminalLibraryGame();
+  const game = new LiminalLibraryGame();
+  // Development-only inspection hook for deterministic browser regression tests.
+  if(import.meta.env.DEV) Object.assign(window,{__liminalGame:game});
 });

@@ -1,4 +1,4 @@
-import { clamp } from '../math/SeededRandom';
+import { clamp, lerp } from '../math/SeededRandom';
 
 export type SurfaceMaterial = 'marble' | 'wood';
 
@@ -28,6 +28,9 @@ export class SoundEngine {
   // Acoustic directors
   private distantEventTimer = 10.0;
   private presenceCooldown = 9.0;
+  private presenceIntensity = 0;
+  private roomAnticipation = 0;
+  private insideAnomalyRoom = false;
   // Rare distant female scream: once every ~4 to 7 minutes (240s - 420s)
   private rareScreamTimer = 240 + Math.random() * 180;
   private stillnessTimer = 0.0;
@@ -334,17 +337,26 @@ export class SoundEngine {
     const effDiss = clamp(dissonance + seamIntensity * 0.35, 0, 1);
 
     if (this.droneGain) {
-      this.droneGain.gain.setTargetAtTime(0.11 + darkness * 0.09, now, 0.4);
+      this.droneGain.gain.setTargetAtTime((0.11 + darkness * 0.09)*(1-this.roomAnticipation*.75), now, 1.2);
     }
     if (this.dissonanceGain && this.dissonanceFilter) {
-      this.dissonanceGain.gain.setTargetAtTime(0.015 + effDiss * 0.095, now, 0.4);
+      this.dissonanceGain.gain.setTargetAtTime((0.015 + effDiss * 0.095)*(1-this.roomAnticipation*.65), now, 1.2);
       this.dissonanceFilter.frequency.setTargetAtTime(150 + effDiss * 210, now, 0.5);
     }
     if (this.fluorescentGain) {
-      this.fluorescentGain.gain.setTargetAtTime(fluorescentHum * 0.085, now, 0.35);
+      this.fluorescentGain.gain.setTargetAtTime(fluorescentHum * 0.085*(1-this.roomAnticipation*.8), now, 1.2);
     }
     if (this.latticeAirGain) {
-      this.latticeAirGain.gain.setTargetAtTime(0.005 + highLatticeAir * 0.048, now, 0.5);
+      this.latticeAirGain.gain.setTargetAtTime((0.005 + highLatticeAir * 0.048)*(1-this.roomAnticipation*.9), now, 1.2);
+    }
+  }
+
+  public setPresenceContext(intensity:number, anticipation:number, inside:boolean): void {
+    this.presenceIntensity=clamp(intensity,0,1);
+    this.roomAnticipation=clamp(anticipation,0,1);
+    this.insideAnomalyRoom=inside;
+    if(this.initialized&&this.ctx&&this.reverbGain) {
+      this.reverbGain.gain.setTargetAtTime(inside?.78:lerp(.56,.25,this.roomAnticipation),this.ctx.currentTime,1.2);
     }
   }
 
@@ -380,7 +392,7 @@ export class SoundEngine {
       : clamp(140 + overAbyssFactor * 80 + lookDownFactor * 95 + fallSpeed * 18, 135, 900);
 
     if (this.abyssWindGain && this.abyssWindFilter) {
-      this.abyssWindGain.gain.setTargetAtTime(targetWindGain, now, 0.08);
+      this.abyssWindGain.gain.setTargetAtTime(targetWindGain*(1-this.roomAnticipation*.65), now, 0.6);
       this.abyssWindFilter.frequency.setTargetAtTime(targetWindFreq, now, 0.08);
     }
 
@@ -396,20 +408,14 @@ export class SoundEngine {
 
     if (isFallingInAbyss) return;
 
-    // 1. Distant ambient structural echoes
-    this.distantEventTimer -= dt;
-    if (this.distantEventTimer <= 0) {
-      this.distantEventTimer = 11 + Math.random() * 14;
-      this.playDistantLibraryEcho();
-    }
-
-    // 2. Strictly filtered Unseen Presence pool:
-    //    ONLY Whispers (6 variants), Footstep rustles (6 variants), and Book rustles (6 variants)
-    const paceBoost = (flashlightOn ? 1.0 : 1.28) * (this.stillnessTimer > 1.8 ? 1.25 : 1.0);
-    this.presenceCooldown -= dt * paceBoost;
-    if (this.presenceCooldown <= 0) {
-      this.presenceCooldown = 11.0 + Math.random() * 12.0;
-      this.triggerNextShuffledPresenceEvent();
+    // The wave director gates all regular presence. Approaches fall quiet;
+    // player footsteps remain untouched. No extra structural/knock category.
+    if (this.presenceIntensity > .45 && this.roomAnticipation < .5) {
+      this.presenceCooldown -= dt;
+      if(this.presenceCooldown<=0) {
+        this.presenceCooldown=9+Math.random()*8;
+        this.triggerNextShuffledPresenceEvent();
+      }
     }
 
     // 3. Extremely rare event: Distant Female Scream (6 variants, once every ~4 to 7 minutes!)

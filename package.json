@@ -1,13 +1,13 @@
 {
   "name": "liminal-library-dream",
-  "version": "0.0.4-2",
+  "version": "0.0.5",
   "private": true,
   "description": "Procedural 3D Liminal Library Megastructure — Infinite Shelves, Ceiling Tomes & Recursive Abyss",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173",
-    "test": "node scripts/test-v004.cjs && node scripts/test-electron.cjs",
+    "test": "node scripts/test-v005.cjs && node scripts/test-electron.cjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4173"
   },

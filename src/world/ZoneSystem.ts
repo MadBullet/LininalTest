@@ -12,7 +12,7 @@ export type ZoneId =
   | 'tilted_subsidence'    // Zone 8: Subsided tilted walls, wallrun chasms & low sagging slide-beams
   | 'catalog_well'         // Zone 9: Deep card-catalog well with protruding climbable index drawers
   | 'monolith_collapse'    // Zone 10 (v0.04): Cyclopean toppled 35m bookcase monoliths leaning at 15-30°
-  | 'paper_bindery'        // Zone 11 (v0.04): Cold paper storage rolls, iron presses & swaying overhead sheets
+  | 'paper_bindery'        // Zone 11 (v0.04): Layered uncut paper stacks, iron presses & swaying overhead sheets
   | 'reading_amphitheater';// Zone 12 (v0.04): Concentric stepped dark-oak reading desks around central pit
 
 export type SubSpaceType =
@@ -278,7 +278,7 @@ export const ZONE_PROFILES: Record<ZoneId, ZoneVisualProfile> = {
   paper_bindery: {
     id: 'paper_bindery',
     title: 'Бумагохранилище',
-    subtitle: 'Рулоны серой бумаги, чугунные прессы и колышущиеся под сводом листы',
+    subtitle: 'Слоистые стопки неразрезанной бумаги, прессы и провисающие сушащиеся листы',
     skyColor: new THREE.Color(0x7d8588),
     fogNearColor: new THREE.Color(0x4b5154),
     fogHorizonColor: new THREE.Color(0x889194),
