@@ -1,0 +1,20 @@
+{
+  "appId": "com.liminallibrary.dream",
+  "productName": "LiminalLibrary",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "electron/**/*"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      }
+    ],
+    "artifactName": "LiminalLibrary-Portable-${arch}.exe"
+  }
+}

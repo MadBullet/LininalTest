@@ -1,0 +1,475 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #0b0805;
+  color: #efe2cc;
+  font-family: Georgia, 'Palatino Linotype', 'Book Antiqua', 'Times New Roman', serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+#canvas-container {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#canvas-container canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* =========================================================
+   Fullscreen Helper Toast (for embedded preview iframes)
+   ========================================================= */
+.fullscreen-toast {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 92vw;
+  padding: 10px 16px;
+  background: rgba(16, 15, 13, 0.94);
+  border: 1px solid rgba(196, 178, 148, 0.48);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.85);
+  border-radius: 3px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  color: #ebe3d5;
+  backdrop-filter: blur(6px);
+}
+
+.fullscreen-toast-link {
+  color: #f5d8a6;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+
+.fullscreen-toast-link:hover {
+  color: #fff2db;
+}
+
+.fullscreen-toast-close {
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  color: rgba(235, 227, 213, 0.65);
+  font-size: 14px;
+  padding: 2px 4px;
+}
+
+.fullscreen-toast-close:hover {
+  color: #ffffff;
+}
+
+.status-sep {
+  margin: 0 6px;
+  opacity: 0.55;
+}
+
+/* =========================================================
+   Subtle Cinema HUD
+   ========================================================= */
+#hud {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+
+#reticle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: rgba(255, 238, 206, 0.34);
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.65);
+  transition: width 0.2s ease, height 0.2s ease, background 0.2s ease, border 0.2s ease;
+}
+
+#reticle.interactive {
+  width: 14px;
+  height: 14px;
+  background: rgba(255, 224, 166, 0.14);
+  border: 1.5px solid rgba(255, 232, 188, 0.85);
+}
+
+#interact-prompt {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 26px);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 16px;
+  background: rgba(16, 11, 7, 0.72);
+  border: 1px solid rgba(218, 174, 112, 0.36);
+  border-radius: 3px;
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  color: #f6e7ce;
+  backdrop-filter: blur(4px);
+}
+
+.key-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid rgba(242, 204, 145, 0.65);
+  border-radius: 2px;
+  background: rgba(235, 185, 112, 0.16);
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffe7bf;
+}
+
+.sector-banner {
+  position: absolute;
+  top: 9%;
+  left: 50%;
+  transform: translateX(-50%);
+  text-align: center;
+  opacity: 0;
+  transition: opacity 1.4s ease;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.92);
+}
+
+.sector-banner.visible {
+  opacity: 1;
+}
+
+.sector-title {
+  font-size: 24px;
+  font-weight: normal;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: #f3dfc0;
+  margin-bottom: 6px;
+}
+
+.sector-subtitle {
+  font-size: 13.5px;
+  font-style: italic;
+  letter-spacing: 0.06em;
+  color: rgba(232, 205, 166, 0.78);
+}
+
+#mini-status {
+  position: absolute;
+  right: 22px;
+  bottom: 18px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  color: rgba(232, 208, 174, 0.42);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+}
+
+/* =========================================================
+   Start & Pause Overlay
+   ========================================================= */
+.menu-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: radial-gradient(
+    circle at center,
+    rgba(20, 14, 9, 0.44) 0%,
+    rgba(10, 7, 4, 0.80) 100%
+  );
+  backdrop-filter: blur(3px);
+}
+
+.menu-panel {
+  max-width: 620px;
+  width: 100%;
+  padding: 34px 38px;
+  background: linear-gradient(180deg, rgba(25, 18, 12, 0.90) 0%, rgba(15, 10, 7, 0.94) 100%);
+  border: 1px solid rgba(198, 154, 96, 0.34);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.85), inset 0 0 40px rgba(185, 134, 72, 0.06);
+}
+
+.menu-eyebrow {
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 11px;
+  letter-spacing: 0.24em;
+  color: rgba(218, 176, 118, 0.78);
+  margin-bottom: 10px;
+}
+
+.menu-title {
+  font-size: 32px;
+  font-weight: normal;
+  letter-spacing: 0.14em;
+  color: #f8ead2;
+  margin-bottom: 14px;
+}
+
+.menu-desc {
+  font-size: 15px;
+  line-height: 1.62;
+  color: rgba(234, 214, 184, 0.84);
+  margin-bottom: 22px;
+}
+
+.pause-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 18px;
+  background: rgba(214, 166, 102, 0.08);
+  border-left: 2px solid rgba(224, 178, 114, 0.65);
+  font-size: 13.5px;
+  color: #ead3b0;
+}
+
+.menu-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.liminal-btn {
+  cursor: pointer;
+  padding: 11px 22px;
+  font-family: Georgia, serif;
+  font-size: 15px;
+  letter-spacing: 0.06em;
+  color: #efe0c6;
+  background: rgba(46, 33, 21, 0.78);
+  border: 1px solid rgba(204, 160, 102, 0.42);
+  transition: all 0.18s ease;
+}
+
+.liminal-btn:hover {
+  background: rgba(78, 56, 35, 0.92);
+  border-color: rgba(242, 200, 138, 0.85);
+  color: #fff6e6;
+}
+
+.primary-btn {
+  background: linear-gradient(180deg, rgba(138, 94, 48, 0.88) 0%, rgba(92, 60, 28, 0.92) 100%);
+  border-color: rgba(245, 204, 142, 0.72);
+  color: #fff5e2;
+  box-shadow: 0 4px 20px rgba(168, 110, 44, 0.25);
+}
+
+.primary-btn:hover {
+  background: linear-gradient(180deg, rgba(164, 114, 60, 0.95) 0%, rgba(114, 75, 36, 0.96) 100%);
+}
+
+.settings-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 16px 0;
+  border-top: 1px solid rgba(196, 152, 96, 0.18);
+  border-bottom: 1px solid rgba(196, 152, 96, 0.18);
+  margin-bottom: 18px;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 13.5px;
+  color: rgba(232, 210, 178, 0.86);
+}
+
+.setting-row select {
+  background: rgba(18, 13, 8, 0.92);
+  color: #f0dfc2;
+  border: 1px solid rgba(196, 152, 96, 0.4);
+  padding: 5px 10px;
+  font-family: system-ui, sans-serif;
+  font-size: 12.5px;
+}
+
+.setting-row input[type='range'] {
+  width: 190px;
+  accent-color: #d69e58;
+  cursor: pointer;
+}
+
+.controls-guide {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  color: rgba(218, 194, 160, 0.74);
+}
+
+.controls-guide kbd {
+  display: inline-block;
+  padding: 2px 6px;
+  margin-right: 4px;
+  font-family: inherit;
+  font-size: 11px;
+  color: #f8e5c4;
+  background: rgba(255, 230, 190, 0.10);
+  border: 1px solid rgba(224, 182, 124, 0.34);
+  border-radius: 2px;
+}
+
+/* =========================================================
+   Dream Folio Reader Modal
+   ========================================================= */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(9, 6, 4, 0.74);
+  backdrop-filter: blur(4px);
+}
+
+.folio-sheet {
+  max-width: 540px;
+  width: 100%;
+  padding: 36px 40px;
+  background: radial-gradient(circle at 50% 20%, #2a1e13 0%, #19110a 100%);
+  border: 1px solid rgba(214, 170, 108, 0.45);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.92);
+}
+
+.folio-ornament {
+  font-family: system-ui, sans-serif;
+  font-size: 10.5px;
+  letter-spacing: 0.28em;
+  color: rgba(214, 170, 108, 0.68);
+  margin-bottom: 12px;
+}
+
+#folio-title {
+  font-size: 21px;
+  font-weight: normal;
+  color: #f7e6c9;
+  margin-bottom: 16px;
+}
+
+#folio-body {
+  font-size: 16px;
+  line-height: 1.74;
+  color: #e9d7ba;
+  margin-bottom: 18px;
+}
+
+.folio-margin {
+  font-size: 13px;
+  font-style: italic;
+  color: rgba(206, 172, 124, 0.68);
+  margin-bottom: 24px;
+}
+
+.key-inline {
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+  opacity: 0.72;
+  margin-left: 6px;
+}
+
+/* =========================================================
+   Fatal Impact / Awakening Screen
+   ========================================================= */
+.death-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: #040302;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.death-content {
+  max-width: 500px;
+  text-align: center;
+  animation: fadeInSlow 1.3s ease forwards;
+}
+
+@keyframes fadeInSlow {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.death-divider {
+  width: 64px;
+  height: 1px;
+  margin: 0 auto 22px;
+  background: rgba(214, 168, 104, 0.45);
+}
+
+.death-epitaph {
+  font-size: 20px;
+  line-height: 1.55;
+  font-style: italic;
+  color: #eedbc0;
+  margin-bottom: 26px;
+}
+
+.death-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 14px;
+  color: rgba(218, 192, 154, 0.78);
+  margin-bottom: 28px;
+}
+
+.death-stats strong {
+  color: #ffe7c2;
+  font-weight: normal;
+}
+
+.death-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+}
