@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Свод Тысячи Полок — Лиминальная Библиотека</title>
+    <title>Свод Тысячи Полок — Лиминальная Библиотека (v0.03)</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -18,13 +18,9 @@
       <button id="fullscreen-toast-close" class="fullscreen-toast-close" aria-label="Закрыть">✕</button>
     </div>
 
-    <!-- Subtle Gameplay HUD (99% clean cinema view) -->
+    <!-- Pure Cinema Gameplay HUD -->
     <div id="hud" class="hidden">
       <div id="reticle"></div>
-      <div id="interact-prompt" class="hidden">
-        <span class="key-badge">E</span>
-        <span id="interact-label">Прикоснуться к светильнику</span>
-      </div>
       <div id="sector-banner" class="sector-banner">
         <div id="sector-title" class="sector-title"></div>
         <div id="sector-subtitle" class="sector-subtitle"></div>
@@ -36,19 +32,6 @@
       </div>
     </div>
 
-    <!-- Dream Fragment / Marginalia Reader -->
-    <div id="folio-modal" class="modal-backdrop hidden">
-      <div class="folio-sheet">
-        <div class="folio-ornament">✦ АРХИВ СНА ✦</div>
-        <h2 id="folio-title"></h2>
-        <p id="folio-body"></p>
-        <div id="folio-margin" class="folio-margin"></div>
-        <button id="folio-close-btn" class="liminal-btn subtle-btn">
-          Опустить страницу <span class="key-inline">[E / Пробел]</span>
-        </button>
-      </div>
-    </div>
-
     <!-- Fatal Impact & Recursive Fall Awakening Screen -->
     <div id="death-screen" class="death-backdrop hidden">
       <div id="death-content" class="death-content hidden">
@@ -56,7 +39,6 @@
         <p id="death-epitaph" class="death-epitaph"></p>
         <div class="death-stats">
           <div>Углубление от террасы: <strong id="stat-dist">0 м</strong></div>
-          <div>Зажжено светильников: <strong id="stat-lamps">0</strong></div>
           <div>Рекорд глубины: <strong id="stat-best">0 м</strong></div>
         </div>
         <div class="death-actions">
@@ -70,21 +52,22 @@
       </div>
     </div>
 
-    <!-- Start / Pause Menu Overlay (rendered live over the 3D Entrance Terrace!) -->
+    <!-- Start / Pause Menu Overlay -->
     <div id="menu-overlay" class="menu-overlay">
       <div class="menu-panel">
-        <div class="menu-eyebrow">ЛИМИНАЛЬНОЕ ПРОСТРАНСТВО · ПЯТЬ СШИТЫХ СЕКТОРОВ</div>
+        <div class="menu-eyebrow">ЛИМИНАЛЬНОЕ ПРОСТРАНСТВО · ВЕРСИЯ 0.03 · ДЕВЯТЬ СЕКТОРОВ</div>
         <h1 class="menu-title">СВОД ТЫСЯЧИ ПОЛОК</h1>
         <p class="menu-desc">
-          Бесконечная мегаструктура без единой двери, где книжный потолок меняет высоту и сшивает пять непохожих зон —
-          от каменной террасы и глухих анфилад до решётчатого неба, головокружительных каньонов и ночного лабиринта
-          с гудящими люминесцентными трубками.
+          Бесконечная мегаструктура без единой двери, сшитая из девяти непохожих зон —
+          от бледного архива с полом из книжных корешков и вертикального атриума с чугунными табличками
+          до просевших разломов, картотечных колодцев и гудящих ночных лабиринтов.
+          Кажется, за соседними стеллажами ты здесь не один.
         </p>
 
         <div id="pause-stats" class="pause-stats hidden">
-          <span>Удаление: <strong id="pause-dist">0 м</strong></span>
+          <span>Удаление от входа: <strong id="pause-dist">0 м</strong></span>
           <span>·</span>
-          <span>Светильники: <strong id="pause-lamps">0</strong></span>
+          <span>Рекорд: <strong id="pause-best">0 м</strong></span>
           <span>·</span>
           <span>Сид сна: <strong id="pause-seed">#0</strong></span>
         </div>
@@ -105,14 +88,14 @@
           <div class="setting-row">
             <label for="select-quality">Графика и дальность</label>
             <select id="select-quality">
-              <option value="ultra" selected>Ультра (Отражения + MSAA + 5 секторов)</option>
+              <option value="ultra" selected>Ультра (Отражения + MSAA + 9 секторов)</option>
               <option value="high">Высокое (Отражения + Bloom)</option>
               <option value="medium">Среднее (Максимум FPS)</option>
             </select>
           </div>
           <div class="setting-row">
             <label for="range-volume">Громкость гула и присутствия</label>
-            <input id="range-volume" type="range" min="0" max="100" value="84" />
+            <input id="range-volume" type="range" min="0" max="100" value="85" />
           </div>
           <div class="setting-row">
             <label for="range-sens">Чувствительность взгляда</label>
@@ -121,12 +104,12 @@
         </div>
 
         <div class="controls-guide">
-          <div><kbd>W A S D</kbd> Шаг по гребням</div>
-          <div><kbd>Shift</kbd> Разбег</div>
-          <div><kbd>Пробел</kbd> Прыжок / Подтянуться</div>
-          <div><kbd>C</kbd> Осторожный шаг у края</div>
+          <div><kbd>W A S D</kbd> + <kbd>Shift</kbd> Шаг / Разбег</div>
+          <div><kbd>Пробел</kbd> Прыжок / Отскок / Уступ</div>
+          <div><kbd>Прыжок у стены + W</kbd> Бег по стене</div>
+          <div><kbd>Shift + C / Ctrl</kbd> Подкат</div>
           <div><kbd>F</kbd> или <kbd>ПКМ</kbd> Фонарик</div>
-          <div><kbd>E</kbd> Светильники · <kbd>Alt+Enter</kbd> Экран</div>
+          <div><kbd>Alt+Enter</kbd> Экран · <kbd>Esc</kbd> Пауза</div>
         </div>
       </div>
     </div>

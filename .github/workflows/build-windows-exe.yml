@@ -38,15 +38,16 @@ jobs:
           name: LiminalLibrary-Windows-x64-EXE
           path: release/*.exe
 
-      - name: Attach Windows Portable .exe to GitHub Release
+      - name: Attach Windows .exe and Web .zip to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           TAG_NAME="${GITHUB_REF#refs/tags/}"
+          powershell -Command "Compress-Archive -Path 'dist/*' -DestinationPath 'release/LiminalLibrary-${TAG_NAME}-Web.zip' -Force"
           for f in release/*.exe; do
             OUT="release/LiminalLibrary-${TAG_NAME}-Portable-x64.exe"
             mv "$f" "$OUT"
-            gh release upload "$TAG_NAME" "$OUT" --clobber
+            gh release upload "$TAG_NAME" "$OUT" "release/LiminalLibrary-${TAG_NAME}-Web.zip" --clobber
           done

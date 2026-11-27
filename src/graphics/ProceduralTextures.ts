@@ -12,6 +12,9 @@ export interface ProceduralTextureLibrary {
   ceilingBooks: PBRTextureSet;
   wood: PBRTextureSet;
   marble: PBRTextureSet;
+  bookProp: PBRTextureSet;
+  catalogCabinet: PBRTextureSet;
+  sectorPlaques: THREE.CanvasTexture[];
   glowSprite: THREE.CanvasTexture;
   flashlightCookie: THREE.CanvasTexture;
   dustMote: THREE.CanvasTexture;
@@ -660,12 +663,263 @@ function createDustMoteTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/**
+ * Dedicated 2-Zone Book Binding & Page-Block PBR Texture (512x512):
+ *  - Upper half (UV.y 0.5..1.0): Fine linen/buckram book cover weave, spine hinge crease & blind-tooled border
+ *  - Lower half (UV.y 0.0..0.5): Compressed creamy-grey layered paper page edges (ZERO wood grain!)
+ */
+function createBookPropTextures(maxAnisotropy: number): PBRTextureSet {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+  const height = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    // Canvas y=0 corresponds to UV.y=1.0 (upper half = cover), y>=256 -> UV.y<0.5 (lower half = pages)
+    const isCover = y < size / 2;
+    for (let x = 0; x < size; x++) {
+      const idx = y * size + x;
+      if (isCover) {
+        const u = x / size;
+        const v = y / (size / 2);
+        // Fine cross-hatched buckram cloth weave + leather micro-pebble
+        const weaveX = Math.sin(x * 1.45) * 0.5 + 0.5;
+        const weaveY = Math.sin(y * 1.45) * 0.5 + 0.5;
+        const cloth = (weaveX * 0.5 + weaveY * 0.5) * 0.14;
+        const pebble = valueNoise2D(x * 0.25, y * 0.25, 3109) * 0.16;
+
+        // Spine hinge groove along u ~ 0.11 & blind-stamped border frame
+        const hinge = Math.exp(-Math.pow((u - 0.11) / 0.016, 2)) * 0.35;
+        const borderDist = Math.min(Math.min(u - 0.15, 0.94 - u), Math.min(v - 0.08, 0.92 - v));
+        const frameGroove =
+          u > 0.14 && Math.abs(borderDist) < 0.014 ? 0.25 : 0.0;
+
+        // Neutral bright greyscale base so per-instance color tints cleanly into archival cloth tones!
+        const lum = clamp(0.76 + cloth + pebble - hinge - frameGroove, 0.25, 0.98);
+        const c = Math.round(lum * 235);
+        data[idx * 4] = c;
+        data[idx * 4 + 1] = Math.round(c * 0.99);
+        data[idx * 4 + 2] = Math.round(c * 0.96);
+        data[idx * 4 + 3] = 255;
+
+        height[idx] = 0.65 + cloth * 0.8 + pebble * 0.6 - hinge * 0.9 - frameGroove * 0.7;
+        rough[idx] = clamp(0.68 + cloth * 0.5 - hinge * 0.15, 0.48, 0.92);
+      } else {
+        // Layered paper page-block edges!
+        const sheetWave = Math.sin(y * 2.35 + valueNoise2D(x * 0.04, y * 0.1, 3301) * 2.2) * 0.5 + 0.5;
+        const ageStain = valueNoise2D(x * 0.025, y * 0.035, 3347) * 0.15;
+        const basePaper = 0.76 + sheetWave * 0.14 - ageStain;
+
+        data[idx * 4] = clamp(Math.round(basePaper * 224), 90, 232);
+        data[idx * 4 + 1] = clamp(Math.round(basePaper * 214), 85, 222);
+        data[idx * 4 + 2] = clamp(Math.round(basePaper * 190), 72, 198);
+        data[idx * 4 + 3] = 255;
+
+        height[idx] = 0.45 + sheetWave * 0.45;
+        rough[idx] = 0.88;
+      }
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  const map = configureColorTexture(new THREE.CanvasTexture(canvas), maxAnisotropy);
+  const { normalMap, roughnessMap } = heightToNormalAndRoughness(
+    height,
+    rough,
+    size,
+    1.55,
+    maxAnisotropy
+  );
+  return { map, normalMap, roughnessMap };
+}
+
+/**
+ * Archival Card-Catalog Cabinet PBR Texture (1024x1024) for Zone 9 ("Картотечный Колодец"):
+ * Grid of dark oak index drawers with tarnished brass label holders & pale index cards.
+ */
+function createCatalogCabinetTextures(maxAnisotropy: number): PBRTextureSet {
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const height = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+
+  // Dark aged walnut-oak cabinet frame background
+  ctx.fillStyle = '#251e18';
+  ctx.fillRect(0, 0, size, size);
+  height.fill(0.75);
+  rough.fill(0.72);
+
+  const cols = 6;
+  const rows = 9;
+  const cellW = size / cols;
+  const cellH = size / rows;
+  const rand = mulberry32(99173);
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x0 = Math.round(c * cellW + 7);
+      const y0 = Math.round(r * cellH + 6);
+      const dw = Math.round(cellW - 14);
+      const dh = Math.round(cellH - 12);
+
+      // Dark seam gap around drawer
+      ctx.fillStyle = '#0e0b09';
+      ctx.fillRect(x0 - 3, y0 - 3, dw + 6, dh + 6);
+
+      // Drawer wooden face with slight per-drawer tonal variation
+      const v = 0.84 + rand() * 0.30;
+      const wr = Math.round(52 * v);
+      const wg = Math.round(42 * v);
+      const wb = Math.round(33 * v);
+      ctx.fillStyle = `rgb(${wr},${wg},${wb})`;
+      ctx.fillRect(x0, y0, dw, dh);
+
+      // Subtle top highlight bevel
+      ctx.fillStyle = `rgba(140, 122, 100, 0.16)`;
+      ctx.fillRect(x0 + 1, y0 + 1, dw - 2, 3);
+
+      // Tarnished brass label frame in upper-middle of drawer
+      const fw = Math.round(dw * 0.48);
+      const fh = Math.round(dh * 0.36);
+      const fx = Math.round(x0 + (dw - fw) * 0.5);
+      const fy = Math.round(y0 + dh * 0.20);
+
+      ctx.fillStyle = '#5c4e38';
+      ctx.fillRect(fx, fy, fw, fh);
+
+      // Pale aged paper index card inside frame (some drawers missing card!)
+      if (rand() > 0.14) {
+        const cardTone = Math.round(168 + rand() * 36);
+        ctx.fillStyle = `rgb(${cardTone}, ${cardTone - 8}, ${cardTone - 22})`;
+        ctx.fillRect(fx + 4, fy + 4, fw - 8, fh - 8);
+        // Tiny handwritten line scribble
+        ctx.fillStyle = 'rgba(45, 40, 35, 0.55)';
+        ctx.fillRect(fx + 9, fy + Math.round(fh * 0.46), Math.round((fw - 18) * (0.4 + rand() * 0.5)), 2);
+      } else {
+        ctx.fillStyle = '#1d1813';
+        ctx.fillRect(fx + 4, fy + 4, fw - 8, fh - 8);
+      }
+
+      // Small round tarnished pull-knob below label frame
+      const kx = Math.round(x0 + dw * 0.5);
+      const ky = Math.round(y0 + dh * 0.74);
+      ctx.fillStyle = '#4e4230';
+      ctx.beginPath();
+      ctx.arc(kx, ky, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Stamp height & roughness buffers for crisp 3D normal relief
+      for (let py = Math.max(0, y0 - 3); py < Math.min(size, y0 + dh + 3); py++) {
+        for (let px = Math.max(0, x0 - 3); px < Math.min(size, x0 + dw + 3); px++) {
+          const idx = py * size + px;
+          const inDrawer = px >= x0 && px < x0 + dw && py >= y0 && py < y0 + dh;
+          if (!inDrawer) {
+            height[idx] = 0.12;
+            rough[idx] = 0.95;
+          } else {
+            const inFrame = px >= fx && px < fx + fw && py >= fy && py < fy + fh;
+            const dKnob = Math.hypot(px - kx, py - ky);
+            if (dKnob < 6) {
+              height[idx] = 0.98;
+              rough[idx] = 0.42;
+            } else if (inFrame) {
+              height[idx] = 0.84;
+              rough[idx] = 0.52;
+            } else {
+              height[idx] = 0.64 + valueNoise2D(px * 0.2, py * 0.05, 811) * 0.08;
+              rough[idx] = 0.68;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const map = configureColorTexture(new THREE.CanvasTexture(canvas), maxAnisotropy);
+  const { normalMap, roughnessMap } = heightToNormalAndRoughness(
+    height,
+    rough,
+    size,
+    2.4,
+    maxAnisotropy
+  );
+  return { map, normalMap, roughnessMap };
+}
+
+/**
+ * Hanging Cast-Iron Archive Sector Plaques (matching Reference Photo 7: "СЕКТОР А-17 / УРОВНИ ∞")
+ */
+function createSectorPlaqueTextures(): THREE.CanvasTexture[] {
+  const labels: Array<[string, string]> = [
+    ['СЕКТОР А-17', 'УРОВНИ  ∞'],
+    ['К ЦЕНТРУ  →', 'ЯРУС  —  IX'],
+    ['АРХИВ Б-04', 'СВОД БЕЗ ДНА'],
+    ['КАТАЛОГ XII', 'ПРОХОД ЗАКРЫТ'],
+  ];
+
+  return labels.map(([line1, line2], idx) => {
+    const w = 512;
+    const h = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d')!;
+
+    // Dark oxidized cast-iron base
+    ctx.fillStyle = '#171716';
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle weathered iron grain & grime
+    for (let i = 0; i < 900; i++) {
+      const gx = (Math.sin(i * 73.1 + idx) * 0.5 + 0.5) * w;
+      const gy = (Math.cos(i * 41.7 + idx) * 0.5 + 0.5) * h;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(62,58,50,0.08)' : 'rgba(8,8,7,0.14)';
+      ctx.fillRect(gx, gy, 14, 8);
+    }
+
+    // Double aged-brass / pale-chalk border matching photo 7
+    ctx.strokeStyle = 'rgba(176, 166, 144, 0.62)';
+    ctx.lineWidth = 3.5;
+    ctx.strokeRect(14, 14, w - 28, h - 28);
+    ctx.strokeStyle = 'rgba(140, 130, 112, 0.34)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(22, 22, w - 44, h - 44);
+
+    // Typography
+    ctx.fillStyle = 'rgba(205, 196, 176, 0.82)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '600 40px Georgia, "Times New Roman", serif';
+    ctx.fillText(line1, w * 0.5, h * 0.40);
+
+    ctx.fillStyle = 'rgba(182, 173, 154, 0.68)';
+    ctx.font = 'normal 29px Georgia, "Times New Roman", serif';
+    ctx.fillText(line2, w * 0.5, h * 0.68);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  });
+}
+
 export function createProceduralTextureLibrary(renderer: THREE.WebGLRenderer): ProceduralTextureLibrary {
   const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy() || 8);
   const bookcase = createBookcaseTextures(maxAniso);
   const ceilingBooks = createCeilingBookTextures(maxAniso);
   const wood = createWoodTextures(maxAniso);
   const marble = createMarbleTextures(maxAniso);
+  const bookProp = createBookPropTextures(maxAniso);
+  const catalogCabinet = createCatalogCabinetTextures(maxAniso);
+  const sectorPlaques = createSectorPlaqueTextures();
   const glowSprite = createGlowSpriteTexture();
   const flashlightCookie = createFlashlightCookie();
   const dustMote = createDustMoteTexture();
@@ -675,6 +929,9 @@ export function createProceduralTextureLibrary(renderer: THREE.WebGLRenderer): P
     ceilingBooks,
     wood,
     marble,
+    bookProp,
+    catalogCabinet,
+    sectorPlaques,
     glowSprite,
     flashlightCookie,
     dustMote,
@@ -691,6 +948,13 @@ export function createProceduralTextureLibrary(renderer: THREE.WebGLRenderer): P
       marble.map.dispose();
       marble.normalMap.dispose();
       marble.roughnessMap.dispose();
+      bookProp.map.dispose();
+      bookProp.normalMap.dispose();
+      bookProp.roughnessMap.dispose();
+      catalogCabinet.map.dispose();
+      catalogCabinet.normalMap.dispose();
+      catalogCabinet.roughnessMap.dispose();
+      sectorPlaques.forEach((t) => t.dispose());
       glowSprite.dispose();
       flashlightCookie.dispose();
       dustMote.dispose();

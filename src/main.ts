@@ -7,14 +7,10 @@ import {
   WorldGenerator,
   CEILING_Y,
   GraphicsQuality,
-  InteractiveBeacon,
 } from './world/WorldGenerator';
 import { PlayerController, RunStats } from './player/PlayerController';
 import { SoundEngine } from './audio/SoundEngine';
-import {
-  DREAM_FRAGMENTS,
-  FALL_EPITAPHS,
-} from './world/DreamLore';
+import { FALL_EPITAPHS } from './world/DreamLore';
 import {
   ZoneId,
   ZONE_PROFILES,
@@ -54,28 +50,22 @@ class LiminalLibraryGame {
   private elapsedTime = 0;
   private hasStartedOnce = false;
   private isPaused = true;
-  private isReadingFolio = false;
   private isDeadScreen = false;
 
   private currentZoneId: ZoneId = 'entrance_amber';
   private sectorBannerTimeout: number | null = null;
   private toastTimeout: number | null = null;
   private bestDistanceMeters = 0;
-  private hoveredBeacon: InteractiveBeacon | null = null;
 
   private camForward = new THREE.Vector3(0, 0, -1);
   private camRight = new THREE.Vector3(1, 0, 0);
 
-  // Fallback drag-look when pointer lock is unavailable in an embedded iframe
   private dragLookActive = false;
   private lastMouseX = 0;
   private lastMouseY = 0;
 
   // DOM Elements
   private hudEl = document.getElementById('hud')!;
-  private reticleEl = document.getElementById('reticle')!;
-  private interactPromptEl = document.getElementById('interact-prompt')!;
-  private interactLabelEl = document.getElementById('interact-label')!;
   private sectorBannerEl = document.getElementById('sector-banner')!;
   private sectorTitleEl = document.getElementById('sector-title')!;
   private sectorSubtitleEl = document.getElementById('sector-subtitle')!;
@@ -93,20 +83,13 @@ class LiminalLibraryGame {
   private btnRerollEl = document.getElementById('btn-reroll') as HTMLButtonElement;
   private pauseStatsEl = document.getElementById('pause-stats')!;
   private pauseDistEl = document.getElementById('pause-dist')!;
-  private pauseLampsEl = document.getElementById('pause-lamps')!;
+  private pauseBestEl = document.getElementById('pause-best')!;
   private pauseSeedEl = document.getElementById('pause-seed')!;
-
-  private folioModalEl = document.getElementById('folio-modal')!;
-  private folioTitleEl = document.getElementById('folio-title')!;
-  private folioBodyEl = document.getElementById('folio-body')!;
-  private folioMarginEl = document.getElementById('folio-margin')!;
-  private folioCloseBtn = document.getElementById('folio-close-btn')!;
 
   private deathScreenEl = document.getElementById('death-screen')!;
   private deathContentEl = document.getElementById('death-content')!;
   private deathEpitaphEl = document.getElementById('death-epitaph')!;
   private statDistEl = document.getElementById('stat-dist')!;
-  private statLampsEl = document.getElementById('stat-lamps')!;
   private statBestEl = document.getElementById('stat-best')!;
   private btnNewCycleEl = document.getElementById('btn-new-cycle')!;
   private btnSameSeedEl = document.getElementById('btn-same-seed')!;
@@ -116,18 +99,18 @@ class LiminalLibraryGame {
 
     this.renderer = new THREE.WebGLRenderer({
       powerPreference: 'high-performance',
-      antialias: false, // Handled by 4x MSAA HDR RenderTarget in PostProcessingPipeline
+      antialias: false,
       stencil: false,
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.0));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.02;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x7c674d);
+    this.scene.background = new THREE.Color(0x524538);
 
     this.camera = new THREE.PerspectiveCamera(
       72,
@@ -167,7 +150,6 @@ class LiminalLibraryGame {
       textures.flashlightCookie
     );
 
-    // Preload initial chunks around the Entrance Terrace so frame 1 is fully populated
     this.world.preloadAround(this.player.feetPos);
 
     this.bindCallbacksAndUI();
@@ -176,15 +158,15 @@ class LiminalLibraryGame {
   }
 
   private setupGlobalLiminalLighting(): void {
-    this.hemiLight = new THREE.HemisphereLight(0xcbb292, 0x241b13, 1.18);
+    this.hemiLight = new THREE.HemisphereLight(0xb8a58e, 0x1f1914, 1.04);
     this.hemiLight.position.set(0, 40, 0);
     this.scene.add(this.hemiLight);
 
-    this.dirMainLight = new THREE.DirectionalLight(0xf2d1a8, 1.25);
+    this.dirMainLight = new THREE.DirectionalLight(0xd9c5ab, 1.08);
     this.dirMainLight.position.set(28, 45, -36);
     this.scene.add(this.dirMainLight);
 
-    this.dirFillLight = new THREE.DirectionalLight(0x8a7258, 0.52);
+    this.dirFillLight = new THREE.DirectionalLight(0x8a7c6b, 0.45);
     this.dirFillLight.position.set(-32, 18, 26);
     this.scene.add(this.dirFillLight);
   }
@@ -266,8 +248,6 @@ class LiminalLibraryGame {
 
     if (silentFallback) return false;
 
-    // Embedded preview <iframe> blocks Fullscreen API via Permissions-Policy:
-    // Automatically open a dedicated standalone browser tab where Fullscreen works 100%!
     const standaloneUrl = this.getStandaloneUrl();
     let inIframe = false;
     try {
@@ -339,17 +319,15 @@ class LiminalLibraryGame {
       this.fsToastEl.classList.add('hidden');
     });
 
-    // Pointer lock state synchronization
     document.addEventListener('pointerlockchange', () => {
       const locked = document.pointerLockElement === this.renderer.domElement;
-      if (!locked && !this.isReadingFolio && !this.isDeadScreen && this.hasStartedOnce) {
+      if (!locked && !this.isDeadScreen && this.hasStartedOnce) {
         this.pauseGame();
       }
     });
 
-    // Fallback drag-look if pointer lock is restricted by iframe sandbox
     this.renderer.domElement.addEventListener('mousedown', (e) => {
-      if (!this.isPaused && !this.isReadingFolio && !this.isDeadScreen) {
+      if (!this.isPaused && !this.isDeadScreen) {
         if (document.pointerLockElement !== this.renderer.domElement) {
           this.renderer.domElement.requestPointerLock?.();
           if (e.button === 0) {
@@ -381,24 +359,20 @@ class LiminalLibraryGame {
       this.dragLookActive = false;
     });
 
-    // Play / Resume
     this.btnPlayEl.addEventListener('click', () => {
       this.resumeGame();
     });
 
-    // Fullscreen button (works in standalone browsers AND pops out cleanly from embedded iframes!)
     this.btnFullscreenEl.addEventListener('click', () => {
       void this.toggleFullscreen();
     });
 
-    // Reroll Seed from Pause Menu
     this.btnRerollEl.addEventListener('click', () => {
       const newSeed = 100000 + Math.floor(Math.random() * 899999);
       this.restartDream(newSeed);
       this.resumeGame();
     });
 
-    // Settings controls
     const qualitySelect = document.getElementById('select-quality') as HTMLSelectElement;
     qualitySelect.addEventListener('change', () => {
       const q = qualitySelect.value as GraphicsQuality;
@@ -407,7 +381,7 @@ class LiminalLibraryGame {
       this.particles.setPixelRatio(this.renderer.getPixelRatio());
     });
 
-    const volRange = document.getElementById('range-volume') as HTMLSelectElement | HTMLInputElement;
+    const volRange = document.getElementById('range-volume') as HTMLInputElement;
     volRange.addEventListener('input', () => {
       this.sound.setVolume(Number(volRange.value) / 100);
     });
@@ -417,26 +391,6 @@ class LiminalLibraryGame {
       this.player.mouseSensitivity = Number(sensRange.value) / 100;
     });
 
-    // Player interaction with Milk-Glass Beacons & Dream Folios
-    this.player.onInteractPressed = () => {
-      if (this.isReadingFolio) {
-        this.closeFolioModal();
-        return;
-      }
-      if (this.hoveredBeacon && this.player.fallPhase === 'none') {
-        const newlyLit = this.world.kindleBeacon(this.hoveredBeacon);
-        if (newlyLit) {
-          this.sound.playBeaconKindle();
-        }
-        this.openFolioModal(this.hoveredBeacon.fragmentIndex);
-      }
-    };
-
-    this.folioCloseBtn.addEventListener('click', () => {
-      this.closeFolioModal();
-    });
-
-    // Global shortcuts (including Alt+Enter for Fullscreen anywhere!)
     window.addEventListener('keydown', (e) => {
       if (e.altKey && e.code === 'Enter') {
         e.preventDefault();
@@ -458,14 +412,6 @@ class LiminalLibraryGame {
         return;
       }
 
-      if (this.isReadingFolio) {
-        if (e.code === 'Escape' || e.code === 'Space' || e.code === 'KeyE') {
-          e.preventDefault();
-          this.closeFolioModal();
-        }
-        return;
-      }
-
       if ((e.code === 'KeyP' || e.code === 'Escape') && this.hasStartedOnce) {
         if (!this.isPaused) {
           this.pauseGame();
@@ -473,7 +419,6 @@ class LiminalLibraryGame {
       }
     });
 
-    // Fatal Impact handler (end of Recursive Abyss Fall)
     this.player.onFatalImpact = (stats: RunStats) => {
       this.handleFatalImpact(stats);
     };
@@ -501,9 +446,7 @@ class LiminalLibraryGame {
 
     this.isPaused = false;
     this.isDeadScreen = false;
-    this.isReadingFolio = false;
     this.menuOverlayEl.classList.add('hidden');
-    this.folioModalEl.classList.add('hidden');
     this.deathScreenEl.classList.add('hidden');
     this.hudEl.classList.remove('hidden');
 
@@ -519,38 +462,19 @@ class LiminalLibraryGame {
       document.exitPointerLock?.();
     }
 
+    const curDist = Math.round(this.player.maxDistanceFromEntrance);
+    if (curDist > this.bestDistanceMeters) {
+      this.bestDistanceMeters = curDist;
+    }
+
     this.btnPlayEl.textContent = 'Продолжить путь';
     this.btnRerollEl.classList.remove('hidden');
     this.pauseStatsEl.classList.remove('hidden');
-    this.pauseDistEl.textContent = `${Math.round(this.player.maxDistanceFromEntrance)} м`;
-    this.pauseLampsEl.textContent = `${this.world.getKindledCount()}`;
+    this.pauseDistEl.textContent = `${curDist} м`;
+    this.pauseBestEl.textContent = `${this.bestDistanceMeters} м`;
     this.pauseSeedEl.textContent = `#${this.world.getSeed()}`;
 
     this.menuOverlayEl.classList.remove('hidden');
-  }
-
-  private openFolioModal(fragmentIndex: number): void {
-    this.isReadingFolio = true;
-    this.player.controlsEnabled = false;
-    this.player.clearKeys();
-    if (document.pointerLockElement) {
-      document.exitPointerLock?.();
-    }
-
-    const frag = DREAM_FRAGMENTS[fragmentIndex % DREAM_FRAGMENTS.length];
-    this.folioTitleEl.textContent = frag.title;
-    this.folioBodyEl.textContent = frag.body;
-    this.folioMarginEl.textContent = frag.marginNote;
-    this.folioModalEl.classList.remove('hidden');
-    this.sound.playPageTurn();
-  }
-
-  private closeFolioModal(): void {
-    this.isReadingFolio = false;
-    this.folioModalEl.classList.add('hidden');
-    this.sound.playPageTurn();
-    this.player.controlsEnabled = true;
-    this.renderer.domElement.requestPointerLock?.();
   }
 
   private handleFatalImpact(stats: RunStats): void {
@@ -572,7 +496,6 @@ class LiminalLibraryGame {
     const epitaph = FALL_EPITAPHS[Math.floor(Math.random() * FALL_EPITAPHS.length)];
     this.deathEpitaphEl.textContent = `«${epitaph}»`;
     this.statDistEl.textContent = `${stats.maxDistanceMeters} м`;
-    this.statLampsEl.textContent = `${stats.kindledBeacons}`;
     this.statBestEl.textContent = `${this.bestDistanceMeters} м`;
 
     window.setTimeout(() => {
@@ -604,9 +527,6 @@ class LiminalLibraryGame {
     }, 4400);
   }
 
-  /**
-   * Smoothly blends Fog, Sky, Lighting, Exposure & Ominous Audio across the 5 Stitched Zones!
-   */
   private updateZoneAtmosphereAndAudio(dt: number): void {
     const sample = sampleZoneAt(
       this.camera.position.x,
@@ -622,6 +542,7 @@ class LiminalLibraryGame {
     this.atmosphere.uFogHorizonColor.value.lerp(this.blendedZone.fogHorizonColor, k);
     this.atmosphere.uAbyssColor.value.lerp(this.blendedZone.abyssColor, k);
     this.atmosphere.uShaftColor.value.lerp(this.blendedZone.shaftColor, k);
+    this.atmosphere.uWoodTint.value.lerp(this.blendedZone.woodTint, k);
     this.atmosphere.uFogDensity.value = lerp(
       this.atmosphere.uFogDensity.value,
       this.blendedZone.fogDensity,
@@ -636,7 +557,11 @@ class LiminalLibraryGame {
     this.dirMainLight.intensity = lerp(this.dirMainLight.intensity, this.blendedZone.dirIntensity, k);
 
     this.dirFillLight.color.lerp(this.blendedZone.hemiSkyColor, k);
-    this.dirFillLight.intensity = lerp(this.dirFillLight.intensity, this.blendedZone.hemiIntensity * 0.42, k);
+    this.dirFillLight.intensity = lerp(
+      this.dirFillLight.intensity,
+      this.blendedZone.hemiIntensity * 0.42,
+      k
+    );
 
     this.renderer.toneMappingExposure = lerp(
       this.renderer.toneMappingExposure,
@@ -644,7 +569,6 @@ class LiminalLibraryGame {
       k
     );
 
-    // Feed zone mood & seam glitch intensity into Ominous Audio & Unseen Presence Director!
     this.sound.setZoneAudioMood(
       this.blendedZone.droneDarkness,
       this.blendedZone.droneDissonance,
@@ -653,7 +577,6 @@ class LiminalLibraryGame {
       sample.seamIntensity
     );
 
-    // Announce crossing into a new stitched sector!
     if (this.hasStartedOnce && sample.primary !== this.currentZoneId && sample.blend < 0.35) {
       this.currentZoneId = sample.primary;
       const profile = ZONE_PROFILES[sample.primary];
@@ -666,24 +589,6 @@ class LiminalLibraryGame {
     this.statusFlashlightEl.textContent = this.player.isFlashlightOn()
       ? 'Фонарик: вкл [F]'
       : 'Фонарик: выкл [F]';
-
-    if (this.player.fallPhase !== 'none') {
-      this.interactPromptEl.classList.add('hidden');
-      this.reticleEl.classList.remove('interactive');
-      return;
-    }
-
-    this.hoveredBeacon = this.world.findNearestInteractiveBeacon(this.player.feetPos, 2.65);
-    if (this.hoveredBeacon) {
-      this.reticleEl.classList.add('interactive');
-      this.interactLabelEl.textContent = this.hoveredBeacon.kindled
-        ? 'Прочитать запись сна'
-        : 'Зажечь светильник и прочитать запись';
-      this.interactPromptEl.classList.remove('hidden');
-    } else {
-      this.reticleEl.classList.remove('interactive');
-      this.interactPromptEl.classList.add('hidden');
-    }
   }
 
   private animate = (): void => {
@@ -696,7 +601,7 @@ class LiminalLibraryGame {
     this.camera.getWorldDirection(this.camForward);
     this.camRight.crossVectors(this.camForward, THREE.Object3D.DEFAULT_UP).normalize();
 
-    if (!this.isPaused && !this.isReadingFolio && !this.isDeadScreen) {
+    if (!this.isPaused && !this.isDeadScreen) {
       this.player.update(rawDt, this.elapsedTime);
       this.camera.getWorldDirection(this.camForward);
       this.camRight.crossVectors(this.camForward, THREE.Object3D.DEFAULT_UP).normalize();

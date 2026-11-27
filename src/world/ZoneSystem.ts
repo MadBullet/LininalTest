@@ -1,13 +1,16 @@
 import * as THREE from 'three';
-import { fbm2D, clamp, lerp, smoothRange } from '../math/SeededRandom';
-import { ENTRANCE_FRONT_Z } from './WorldGenerator';
+import { fbm2D, hash2i, clamp, lerp, smoothRange } from '../math/SeededRandom';
 
 export type ZoneId =
-  | 'entrance_amber'
-  | 'enclosed_portals'
-  | 'lattice_canopy'
-  | 'vertigo_canyon'
-  | 'fluorescent_void';
+  | 'entrance_amber'     // Zone 1 (Photo 1): Polished dark stone terrace & stepped threshold
+  | 'enclosed_portals'   // Zone 2 (Photo 4): Dark walnut wells & nested rectangular bookcase portals
+  | 'lattice_canopy'     // Zone 3 (Photo 2): Multi-tiered timber/book ceiling trusses & overcast sky
+  | 'vertigo_canyon'     // Zone 4 (Photo 3): Skyscraper canyon walls & pale slate mist above black void
+  | 'fluorescent_void'   // Zone 5 (Photo 5): Pitch-black upper void, hanging 3D bookcases & buzzing cold tubes
+  | 'pale_birch_vault'   // Zone 6 (Photo 8): Bleached birch brutalist corridors & flush book-spine floors!
+  | 'cathedral_atrium'   // Zone 7 (Photo 7): Soaring dark atrium, stepped pillars, iron railings & plaques!
+  | 'tilted_subsidence'  // Zone 8 (New): Subsided tilted walls, wallrun chasms & low sagging slide-beams!
+  | 'catalog_well';      // Zone 9 (New): Deep card-catalog well with protruding Climbable Index Drawers!
 
 export interface ZoneVisualProfile {
   id: ZoneId;
@@ -18,6 +21,7 @@ export interface ZoneVisualProfile {
   fogHorizonColor: THREE.Color;
   abyssColor: THREE.Color;
   shaftColor: THREE.Color;
+  woodTint: THREE.Color;
   hemiSkyColor: THREE.Color;
   hemiGroundColor: THREE.Color;
   hemiIntensity: number;
@@ -25,7 +29,6 @@ export interface ZoneVisualProfile {
   dirIntensity: number;
   fogDensity: number;
   exposure: number;
-  // Audio mood parameters (0..1)
   droneDarkness: number;
   droneDissonance: number;
   fluorescentHum: number;
@@ -33,159 +36,250 @@ export interface ZoneVisualProfile {
 }
 
 export const ZONE_PROFILES: Record<ZoneId, ZoneVisualProfile> = {
-  // Photo 1: Warm muted archival stone & descending rows
   entrance_amber: {
     id: 'entrance_amber',
     title: 'Входная Терраса',
-    subtitle: 'Полированный камень у кромки нисходящих стеллажей',
-    skyColor: new THREE.Color(0x6c5740),
-    fogNearColor: new THREE.Color(0x4a3a2a),
-    fogHorizonColor: new THREE.Color(0x7d6549),
-    abyssColor: new THREE.Color(0x090705),
-    shaftColor: new THREE.Color(0xb89262),
-    hemiSkyColor: new THREE.Color(0xc4a47c),
-    hemiGroundColor: new THREE.Color(0x241a12),
-    hemiIntensity: 1.05,
-    dirColor: new THREE.Color(0xe6c396),
-    dirIntensity: 1.15,
+    subtitle: 'Полированный камень у кромки нисходящих рядов',
+    skyColor: new THREE.Color(0x524538),
+    fogNearColor: new THREE.Color(0x3b3127),
+    fogHorizonColor: new THREE.Color(0x6e5d4b),
+    abyssColor: new THREE.Color(0x090706),
+    shaftColor: new THREE.Color(0xb8a082),
+    woodTint: new THREE.Color(1.0, 0.98, 0.95),
+    hemiSkyColor: new THREE.Color(0xb8a58e),
+    hemiGroundColor: new THREE.Color(0x1f1914),
+    hemiIntensity: 1.04,
+    dirColor: new THREE.Color(0xd9c5ab),
+    dirIntensity: 1.08,
     fogDensity: 0.0072,
-    exposure: 1.04,
-    droneDarkness: 0.35,
-    droneDissonance: 0.20,
+    exposure: 1.02,
+    droneDarkness: 0.28,
+    droneDissonance: 0.16,
     fluorescentHum: 0.0,
-    highLatticeAir: 0.1,
+    highLatticeAir: 0.10,
   },
 
-  // Photo 4: Grounded dark walnut gloom, towering walls blocking horizon, nested rectangular portals
   enclosed_portals: {
     id: 'enclosed_portals',
-    title: 'Замкнутые Колодцы',
-    subtitle: 'Сплошные стены до свода и анфилады сквозных проёмов',
-    skyColor: new THREE.Color(0x52514a),
-    fogNearColor: new THREE.Color(0x2c2b27),
-    fogHorizonColor: new THREE.Color(0x636259),
+    title: 'Сумрачные Анфилады',
+    subtitle: 'Глухие книжные стены и сквозные проёмы без дверей',
+    skyColor: new THREE.Color(0x3a3a35),
+    fogNearColor: new THREE.Color(0x282824),
+    fogHorizonColor: new THREE.Color(0x52514a),
     abyssColor: new THREE.Color(0x060605),
-    shaftColor: new THREE.Color(0x8c8878),
-    hemiSkyColor: new THREE.Color(0x9a978c),
-    hemiGroundColor: new THREE.Color(0x181613),
-    hemiIntensity: 0.92,
-    dirColor: new THREE.Color(0xc2bdb0),
-    dirIntensity: 0.95,
-    fogDensity: 0.0095,
-    exposure: 0.98,
-    droneDarkness: 0.72,
-    droneDissonance: 0.58,
+    shaftColor: new THREE.Color(0x8c8a7e),
+    woodTint: new THREE.Color(0.90, 0.89, 0.86),
+    hemiSkyColor: new THREE.Color(0x8e8d84),
+    hemiGroundColor: new THREE.Color(0x141412),
+    hemiIntensity: 0.88,
+    dirColor: new THREE.Color(0xb0aea2),
+    dirIntensity: 0.82,
+    fogDensity: 0.0102,
+    exposure: 0.95,
+    droneDarkness: 0.66,
+    droneDissonance: 0.56,
     fluorescentHum: 0.05,
-    highLatticeAir: 0.08,
+    highLatticeAir: 0.05,
   },
 
-  // Photo 2: Multi-tier timber & book lattice ceiling against pale overcast white glow, long straight aisles
   lattice_canopy: {
     id: 'lattice_canopy',
     title: 'Решётчатый Свод',
-    subtitle: 'Многоярусные балки с книгами под белёсой пустотой',
-    skyColor: new THREE.Color(0xcfd4d0),
-    fogNearColor: new THREE.Color(0x6d726e),
-    fogHorizonColor: new THREE.Color(0xc8ceca),
-    abyssColor: new THREE.Color(0x0b0d0c),
-    shaftColor: new THREE.Color(0xdde3df),
-    hemiSkyColor: new THREE.Color(0xe2e7e4),
-    hemiGroundColor: new THREE.Color(0x26221d),
-    hemiIntensity: 1.28,
-    dirColor: new THREE.Color(0xf0f4f2),
-    dirIntensity: 1.25,
-    fogDensity: 0.0068,
-    exposure: 1.06,
-    droneDarkness: 0.45,
-    droneDissonance: 0.42,
+    subtitle: 'Многоярусные деревянные фермы под белёсой пеленой',
+    skyColor: new THREE.Color(0xc2c7c3),
+    fogNearColor: new THREE.Color(0x646864),
+    fogHorizonColor: new THREE.Color(0xb8bdb9),
+    abyssColor: new THREE.Color(0x0c0d0c),
+    shaftColor: new THREE.Color(0xd5dad6),
+    woodTint: new THREE.Color(1.08, 1.06, 1.02),
+    hemiSkyColor: new THREE.Color(0xd2d6d2),
+    hemiGroundColor: new THREE.Color(0x252623),
+    hemiIntensity: 1.25,
+    dirColor: new THREE.Color(0xe0e3df),
+    dirIntensity: 1.15,
+    fogDensity: 0.0066,
+    exposure: 1.03,
+    droneDarkness: 0.34,
+    droneDissonance: 0.30,
     fluorescentHum: 0.0,
-    highLatticeAir: 0.88,
+    highLatticeAir: 0.85,
   },
 
-  // Photo 3: Towering pale/cool canyon walls, staggered overhangs, cool slate light above ink-black chasm
   vertigo_canyon: {
     id: 'vertigo_canyon',
-    title: 'Ущелье Сдвига',
-    subtitle: 'Отвесные стены в десятки ярусов и узкие ленты над тьмой',
-    skyColor: new THREE.Color(0x9fb0ba),
-    fogNearColor: new THREE.Color(0x3b464d),
-    fogHorizonColor: new THREE.Color(0x8fa1ac),
+    title: 'Каньоны Головокружения',
+    subtitle: 'Отвесные стены до облаков и чёрные щели без дна',
+    skyColor: new THREE.Color(0x8a9aa3),
+    fogNearColor: new THREE.Color(0x414a50),
+    fogHorizonColor: new THREE.Color(0x8c9ca6),
     abyssColor: new THREE.Color(0x030405),
-    shaftColor: new THREE.Color(0xb4c6d1),
-    hemiSkyColor: new THREE.Color(0xc4d4de),
-    hemiGroundColor: new THREE.Color(0x13171a),
-    hemiIntensity: 1.12,
-    dirColor: new THREE.Color(0xd8e6f0),
-    dirIntensity: 1.10,
-    fogDensity: 0.0078,
-    exposure: 1.02,
-    droneDarkness: 0.82,
-    droneDissonance: 0.76,
+    shaftColor: new THREE.Color(0xb2c0c9),
+    woodTint: new THREE.Color(1.12, 1.10, 1.06),
+    hemiSkyColor: new THREE.Color(0xaec0cb),
+    hemiGroundColor: new THREE.Color(0x111518),
+    hemiIntensity: 1.10,
+    dirColor: new THREE.Color(0xc8d4dc),
+    dirIntensity: 1.05,
+    fogDensity: 0.0060,
+    exposure: 1.0,
+    droneDarkness: 0.54,
+    droneDissonance: 0.64,
     fluorescentHum: 0.0,
-    highLatticeAir: 0.55,
+    highLatticeAir: 0.72,
   },
 
-  // Photo 5: Pitch-black upper void, hanging inverted ceiling shelves with cold flickering fluorescent tubes
   fluorescent_void: {
     id: 'fluorescent_void',
-    title: 'Люминесцентная Изнанка',
-    subtitle: 'Нависающие сверху секции и холодный гул мигающих ламп',
-    skyColor: new THREE.Color(0x07090d),
-    fogNearColor: new THREE.Color(0x0b0f14),
-    fogHorizonColor: new THREE.Color(0x121820),
+    title: 'Люминесцентный Лабиринт',
+    subtitle: 'Нависающие секции и холодный гул ламп в пустоте',
+    skyColor: new THREE.Color(0x06080b),
+    fogNearColor: new THREE.Color(0x101419),
+    fogHorizonColor: new THREE.Color(0x090c10),
     abyssColor: new THREE.Color(0x020304),
-    shaftColor: new THREE.Color(0x88b8d6),
-    hemiSkyColor: new THREE.Color(0x6e8fa6),
-    hemiGroundColor: new THREE.Color(0x0b0d10),
-    hemiIntensity: 0.76,
-    dirColor: new THREE.Color(0xbbe2ff),
-    dirIntensity: 0.62,
-    fogDensity: 0.0088,
-    exposure: 0.96,
-    droneDarkness: 0.94,
-    droneDissonance: 0.88,
-    fluorescentHum: 0.92,
-    highLatticeAir: 0.05,
+    shaftColor: new THREE.Color(0x8ba3b5),
+    woodTint: new THREE.Color(0.88, 0.90, 0.93),
+    hemiSkyColor: new THREE.Color(0x6e8394),
+    hemiGroundColor: new THREE.Color(0x090b0e),
+    hemiIntensity: 0.66,
+    dirColor: new THREE.Color(0xa4bed1),
+    dirIntensity: 0.54,
+    fogDensity: 0.0114,
+    exposure: 0.93,
+    droneDarkness: 0.92,
+    droneDissonance: 0.86,
+    fluorescentHum: 0.95,
+    highLatticeAir: 0.08,
+  },
+
+  pale_birch_vault: {
+    id: 'pale_birch_vault',
+    title: 'Бледный Архив',
+    subtitle: 'Светлое дерево и площади, вымощенные корешками книг',
+    skyColor: new THREE.Color(0x829299),
+    fogNearColor: new THREE.Color(0x58656b),
+    fogHorizonColor: new THREE.Color(0x85959c),
+    abyssColor: new THREE.Color(0x0a0d0f),
+    shaftColor: new THREE.Color(0xc2cfd4),
+    woodTint: new THREE.Color(1.72, 1.67, 1.56), // Natural unvarnished pale birch/ash (Photo 8!)
+    hemiSkyColor: new THREE.Color(0xc4d0d6),
+    hemiGroundColor: new THREE.Color(0x282d30),
+    hemiIntensity: 1.18,
+    dirColor: new THREE.Color(0xd8e0e3),
+    dirIntensity: 0.98,
+    fogDensity: 0.0082,
+    exposure: 1.02,
+    droneDarkness: 0.42,
+    droneDissonance: 0.48,
+    fluorescentHum: 0.12,
+    highLatticeAir: 0.38,
+  },
+
+  cathedral_atrium: {
+    id: 'cathedral_atrium',
+    title: 'Вертикальный Атриум',
+    subtitle: 'Чугунные таблички, ступенчатые столбы и узкие прорези света',
+    skyColor: new THREE.Color(0x464a4f),
+    fogNearColor: new THREE.Color(0x26282b),
+    fogHorizonColor: new THREE.Color(0x4d5258),
+    abyssColor: new THREE.Color(0x040506),
+    shaftColor: new THREE.Color(0xa8b0b8),
+    woodTint: new THREE.Color(0.76, 0.72, 0.68), // Deep weathered dark cathedral oak (Photo 7!)
+    hemiSkyColor: new THREE.Color(0x8e969e),
+    hemiGroundColor: new THREE.Color(0x121214),
+    hemiIntensity: 0.92,
+    dirColor: new THREE.Color(0xc4cbd1),
+    dirIntensity: 0.94,
+    fogDensity: 0.0074,
+    exposure: 0.97,
+    droneDarkness: 0.72,
+    droneDissonance: 0.68,
+    fluorescentHum: 0.0,
+    highLatticeAir: 0.62,
+  },
+
+  tilted_subsidence: {
+    id: 'tilted_subsidence',
+    title: 'Просевший Сектор',
+    subtitle: 'Накренившиеся стены и нависшие балки над широкими разломами',
+    skyColor: new THREE.Color(0x545149),
+    fogNearColor: new THREE.Color(0x32302b),
+    fogHorizonColor: new THREE.Color(0x5b584f),
+    abyssColor: new THREE.Color(0x060605),
+    shaftColor: new THREE.Color(0x9e9a8d),
+    woodTint: new THREE.Color(0.95, 0.93, 0.88),
+    hemiSkyColor: new THREE.Color(0x9b978c),
+    hemiGroundColor: new THREE.Color(0x171613),
+    hemiIntensity: 0.96,
+    dirColor: new THREE.Color(0xbdb8ab),
+    dirIntensity: 0.92,
+    fogDensity: 0.0086,
+    exposure: 0.98,
+    droneDarkness: 0.64,
+    droneDissonance: 0.76,
+    fluorescentHum: 0.18,
+    highLatticeAir: 0.44,
+  },
+
+  catalog_well: {
+    id: 'catalog_well',
+    title: 'Картотечный Колодец',
+    subtitle: 'Бесконечные ярусы выдвинутых архивных ящиков над пропастью',
+    skyColor: new THREE.Color(0x2d2f2b),
+    fogNearColor: new THREE.Color(0x1d1e1b),
+    fogHorizonColor: new THREE.Color(0x383a35),
+    abyssColor: new THREE.Color(0x040403),
+    shaftColor: new THREE.Color(0x878a7f),
+    woodTint: new THREE.Color(0.84, 0.82, 0.78),
+    hemiSkyColor: new THREE.Color(0x7c8076),
+    hemiGroundColor: new THREE.Color(0x10110f),
+    hemiIntensity: 0.82,
+    dirColor: new THREE.Color(0xa6a89c),
+    dirIntensity: 0.76,
+    fogDensity: 0.0106,
+    exposure: 0.95,
+    droneDarkness: 0.82,
+    droneDissonance: 0.78,
+    fluorescentHum: 0.25,
+    highLatticeAir: 0.18,
   },
 };
 
 export interface ZoneSample {
   primary: ZoneId;
   secondary: ZoneId;
-  /** 0.0 = pure primary center, 0.5 = exact seam boundary between primary & secondary! */
   blend: number;
-  /** 0.0 inside a zone core, peaks at 1.0 right on the stitching seam ("склейка локаций")! */
   seamIntensity: number;
 }
 
 const DEEP_ZONES: ZoneId[] = [
   'enclosed_portals',
+  'pale_birch_vault',
+  'cathedral_atrium',
+  'tilted_subsidence',
   'lattice_canopy',
   'vertigo_canyon',
   'fluorescent_void',
+  'catalog_well',
 ];
 
-/**
- * Evaluates which architectural zone (and smooth seam blend!) governs world point (wx, wz).
- * Uses domain-warped macro-territories (~135m across) so boundaries are unmistakable yet smoothly stitched!
- */
+const ENTRANCE_FRONT_Z = -2.60;
+
 export function sampleZoneAt(wx: number, wz: number, seed: number): ZoneSample {
   const distEntrance = Math.hypot(wx, wz - ENTRANCE_FRONT_Z);
 
-  // Smooth transition out of Zone I (Entrance Hall) between 38m and 62m
-  if (distEntrance < 38.0) {
+  if (distEntrance < 36.0) {
     return {
       primary: 'entrance_amber',
-      secondary: 'enclosed_portals',
+      secondary: 'entrance_amber',
       blend: 0,
       seamIntensity: 0,
     };
   }
 
-  // Domain-warped Voronoi territories (~130m cell spacing) for organic, clear regional borders!
-  const scale = 1.0 / 128.0;
-  const warpX = (fbm2D(wx * 0.012, wz * 0.012, seed + 401, 2) - 0.5) * 0.55;
-  const warpZ = (fbm2D(wx * 0.012 + 31.7, wz * 0.012 - 19.3, seed + 409, 2) - 0.5) * 0.55;
+  // Domain-warped Voronoi territories (~94m cell spacing so all 9 sectors appear organically during runs!)
+  const scale = 1.0 / 94.0;
+  const warpX = (fbm2D(wx * 0.013, wz * 0.013, seed + 401, 2) - 0.5) * 0.52;
+  const warpZ = (fbm2D(wx * 0.013 + 31.7, wz * 0.013 - 19.3, seed + 409, 2) - 0.5) * 0.52;
 
   const px = wx * scale + warpX;
   const pz = (wz - ENTRANCE_FRONT_Z) * scale + warpZ;
@@ -196,14 +290,13 @@ export function sampleZoneAt(wx: number, wz: number, seed: number): ZoneSample {
   let bestD1 = 999;
   let bestD2 = 999;
   let bestZone1: ZoneId = 'enclosed_portals';
-  let bestZone2: ZoneId = 'lattice_canopy';
+  let bestZone2: ZoneId = 'pale_birch_vault';
 
   for (let dz = -1; dz <= 1; dz++) {
     for (let dx = -1; dx <= 1; dx++) {
       const cx = ix + dx;
       const cz = iz + dz;
 
-      // Deterministic jittered Voronoi site
       const h1 = Math.sin(cx * 127.1 + cz * 311.7 + (seed % 997)) * 43758.5453;
       const h2 = Math.sin(cx * 269.5 + cz * 183.3 + (seed % 991)) * 43758.5453;
       const jx = cx + 0.18 + (h1 - Math.floor(h1)) * 0.64;
@@ -211,19 +304,26 @@ export function sampleZoneAt(wx: number, wz: number, seed: number): ZoneSample {
 
       const d = Math.hypot(px - jx, pz - jz);
 
-      // Cell (0, -1) right in front of entrance is guaranteed 'enclosed_portals' (Photo 4),
-      // while neighboring territories fan out into Photo 2, Photo 3, and Photo 5!
+      // Surround the Entrance with diverse sectors so exploring forward, left, right, or deeper reveals all new biomes!
       let cellZone: ZoneId;
-      if (cx === 0 && (cz === 0 || cz === -1)) {
+      if (cx === 0 && cz === -1) {
         cellZone = 'enclosed_portals';
       } else if (cx === -1 && cz === -1) {
-        cellZone = 'lattice_canopy';
+        cellZone = 'pale_birch_vault';
       } else if (cx === 1 && cz === -1) {
-        cellZone = 'vertigo_canyon';
+        cellZone = 'cathedral_atrium';
       } else if (cx === 0 && cz === -2) {
+        cellZone = 'tilted_subsidence';
+      } else if (cx === -1 && cz === -2) {
+        cellZone = 'lattice_canopy';
+      } else if (cx === 1 && cz === -2) {
         cellZone = 'fluorescent_void';
+      } else if (cx === 2 && cz === -1) {
+        cellZone = 'vertigo_canyon';
+      } else if ((cx === -2 && cz === -1) || (cx === 0 && cz === -3)) {
+        cellZone = 'catalog_well';
       } else {
-        const idx = Math.abs((cx * 73 + cz * 137 + seed) | 0) % DEEP_ZONES.length;
+        const idx = Math.floor(hash2i(cx, cz, seed + 619) * DEEP_ZONES.length) % DEEP_ZONES.length;
         cellZone = DEEP_ZONES[idx];
       }
 
@@ -239,9 +339,8 @@ export function sampleZoneAt(wx: number, wz: number, seed: number): ZoneSample {
     }
   }
 
-  // Entrance outer seam (38m..62m) smoothly hands off from entrance_amber into the first territory
-  if (distEntrance < 62.0) {
-    const t = smoothRange(38.0, 62.0, distEntrance);
+  if (distEntrance < 58.0) {
+    const t = smoothRange(36.0, 58.0, distEntrance);
     const seam = Math.sin(t * Math.PI);
     return {
       primary: t < 0.5 ? 'entrance_amber' : bestZone1,
@@ -260,9 +359,7 @@ export function sampleZoneAt(wx: number, wz: number, seed: number): ZoneSample {
     };
   }
 
-  // Distance to Voronoi border: (bestD2 - bestD1) == 0 right on the border!
-  // Border width ~0.18 in scaled space (~23 meters in world space -> distinct yet smooth stitching!)
-  const edgeDelta = clamp((bestD2 - bestD1) / 0.19, 0, 1);
+  const edgeDelta = clamp((bestD2 - bestD1) / 0.20, 0, 1);
   const blend = 0.5 * (1.0 - smoothRange(0, 1, edgeDelta));
   const seamIntensity = Math.pow(1.0 - edgeDelta, 1.5);
 
@@ -280,6 +377,7 @@ export class BlendedZoneState {
   public fogHorizonColor = new THREE.Color();
   public abyssColor = new THREE.Color();
   public shaftColor = new THREE.Color();
+  public woodTint = new THREE.Color(1, 1, 1);
   public hemiSkyColor = new THREE.Color();
   public hemiGroundColor = new THREE.Color();
   public dirColor = new THREE.Color();
@@ -304,6 +402,7 @@ export class BlendedZoneState {
     this.fogHorizonColor.copy(a.fogHorizonColor).lerp(b.fogHorizonColor, t);
     this.abyssColor.copy(a.abyssColor).lerp(b.abyssColor, t);
     this.shaftColor.copy(a.shaftColor).lerp(b.shaftColor, t);
+    this.woodTint.copy(a.woodTint).lerp(b.woodTint, t);
     this.hemiSkyColor.copy(a.hemiSkyColor).lerp(b.hemiSkyColor, t);
     this.hemiGroundColor.copy(a.hemiGroundColor).lerp(b.hemiGroundColor, t);
     this.dirColor.copy(a.dirColor).lerp(b.dirColor, t);

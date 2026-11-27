@@ -9,6 +9,7 @@ export interface AtmosphereUniforms {
   uFogHorizonColor: { value: THREE.Color };
   uAbyssColor: { value: THREE.Color };
   uShaftColor: { value: THREE.Color };
+  uWoodTint: { value: THREE.Color };
   uAbyssCurtain: { value: number }; // 0 normally, ramps 0->1->0 during recursive chasm transition
 }
 
@@ -18,16 +19,16 @@ export function createAtmosphereUniforms(ceilingY: number): AtmosphereUniforms {
     uCameraPos: { value: new THREE.Vector3(0, 1.72, 4.5) },
     uCeilingY: { value: ceilingY },
     uFogDensity: { value: 0.0064 },
-    // Calibrated directly to the warm dusty amber-ochre palette of the dream reference photo
-    uFogNearColor: { value: new THREE.Color(0x5d442c) },
-    uFogHorizonColor: { value: new THREE.Color(0x9e7a50) },
-    uAbyssColor: { value: new THREE.Color(0x0c0805) },
-    uShaftColor: { value: new THREE.Color(0xdca968) },
+    uFogNearColor: { value: new THREE.Color(0x4b4034) },
+    uFogHorizonColor: { value: new THREE.Color(0x7c6a55) },
+    uAbyssColor: { value: new THREE.Color(0x0a0806) },
+    uShaftColor: { value: new THREE.Color(0xc4ab88) },
+    uWoodTint: { value: new THREE.Color(1.0, 1.0, 1.0) },
     uAbyssCurtain: { value: 0.0 },
   };
 }
 
-export type WorldUvMode = 'none' | 'bookcase' | 'wood' | 'ceiling' | 'marble';
+export type WorldUvMode = 'none' | 'bookcase' | 'wood' | 'ceiling' | 'marble' | 'bookprop';
 
 export function applyLiminalAtmosphere(
   material: THREE.MeshStandardMaterial,
@@ -46,6 +47,7 @@ export function applyLiminalAtmosphere(
     shader.uniforms.uFogHorizonColor = atm.uFogHorizonColor;
     shader.uniforms.uAbyssColor = atm.uAbyssColor;
     shader.uniforms.uShaftColor = atm.uShaftColor;
+    shader.uniforms.uWoodTint = atm.uWoodTint;
     shader.uniforms.uAbyssCurtain = atm.uAbyssCurtain;
 
     shader.vertexShader = shader.vertexShader.replace(
@@ -53,13 +55,14 @@ export function applyLiminalAtmosphere(
       `#include <common>
       varying vec3 vLimWorldPos;
       varying float vLimBookVar;
+      varying float vLimPageMask;
       `
     );
 
     const uvInjection =
       uvMode === 'bookcase'
         ? `
-        // Unit box has top at local y = 0.0 -> exact meters down from crown!
+        vLimPageMask = 0.0;
         float instScaleY = 1.0;
         float instSeed = 0.0;
         #ifdef USE_INSTANCING
@@ -88,6 +91,7 @@ export function applyLiminalAtmosphere(
         `
         : uvMode === 'wood'
         ? `
+        vLimPageMask = 0.0;
         vLimBookVar = 0.5;
         vec2 woodUv;
         if ( abs( limWorldN.y ) > 0.5 ) {
@@ -107,8 +111,39 @@ export function applyLiminalAtmosphere(
           vRoughnessMapUv = woodUv;
         #endif
         `
+        : uvMode === 'bookprop'
+        ? `
+        // Dedicated 3D Book Binding & Layered Paper Page-Block mapping (unit centerBoxGeo -0.5..+0.5):
+        //  - Top/bottom cover & -X spine sample upper half of atlas (buckram cloth weave)
+        //  - +X, +Z, -Z open edges sample lower half of atlas (layered cream paper pages!)
+        vLimBookVar = 0.5;
+        vec2 bookUv;
+        if ( abs( objectNormal.y ) > 0.5 ) {
+          vLimPageMask = 0.0;
+          bookUv = vec2( transformed.x + 0.5, 0.53 + ( transformed.z + 0.5 ) * 0.44 );
+        } else if ( objectNormal.x < -0.5 ) {
+          // Spine face
+          vLimPageMask = 0.0;
+          bookUv = vec2( 0.02 + ( transformed.z + 0.5 ) * 0.11, 0.53 + ( transformed.y + 0.5 ) * 0.44 );
+        } else {
+          // Three open paper page-block edges!
+          vLimPageMask = 1.0;
+          float alongEdge = abs( objectNormal.x ) > 0.5 ? ( transformed.z + 0.5 ) : ( transformed.x + 0.5 );
+          bookUv = vec2( alongEdge, 0.04 + ( transformed.y + 0.5 ) * 0.42 );
+        }
+        #ifdef USE_MAP
+          vMapUv = bookUv;
+        #endif
+        #ifdef USE_NORMALMAP
+          vNormalMapUv = bookUv;
+        #endif
+        #ifdef USE_ROUGHNESSMAP
+          vRoughnessMapUv = bookUv;
+        #endif
+        `
         : uvMode === 'ceiling'
         ? `
+        vLimPageMask = 0.0;
         vLimBookVar = fract( sin( floor( limWorldPos.x * 0.25 ) * 19.1 + floor( limWorldPos.z * 0.25 ) * 47.3 ) * 437.5 );
         vec2 ceilUv = limWorldPos.xz * 0.44;
         #ifdef USE_MAP
@@ -123,6 +158,7 @@ export function applyLiminalAtmosphere(
         `
         : uvMode === 'marble'
         ? `
+        vLimPageMask = 0.0;
         vLimBookVar = 0.5;
         vec2 marbUv;
         if ( abs( limWorldN.y ) > 0.5 ) {
@@ -142,7 +178,10 @@ export function applyLiminalAtmosphere(
           vRoughnessMapUv = marbUv;
         #endif
         `
-        : `vLimBookVar = 0.5;`;
+        : `
+        vLimPageMask = 0.0;
+        vLimBookVar = 0.5;
+        `;
 
     shader.vertexShader = shader.vertexShader.replace(
       '#include <project_vertex>',
@@ -167,6 +206,7 @@ export function applyLiminalAtmosphere(
       `#include <common>
       varying vec3 vLimWorldPos;
       varying float vLimBookVar;
+      varying float vLimPageMask;
       uniform float uTime;
       uniform vec3 uCameraPos;
       uniform float uCeilingY;
@@ -175,6 +215,7 @@ export function applyLiminalAtmosphere(
       uniform vec3 uFogHorizonColor;
       uniform vec3 uAbyssColor;
       uniform vec3 uShaftColor;
+      uniform vec3 uWoodTint;
       uniform float uAbyssCurtain;
 
       float limHash2(vec2 p) {
@@ -194,19 +235,40 @@ export function applyLiminalAtmosphere(
       `
     );
 
-    // Subtle neutral per-shelf tonal variation (preserves true cold/overcast/warm zone colors!)
     if (uvMode === 'bookcase' || uvMode === 'ceiling') {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <map_fragment>',
         `#include <map_fragment>
         float shelfBayNoise = limNoise2( vec2( vLimWorldPos.x * 0.35 + vLimWorldPos.z * 0.35, vLimWorldPos.y * 0.85 ) );
-        vec3 patina = mix( vec3(0.82, 0.82, 0.81), vec3(1.12, 1.09, 1.04), shelfBayNoise * 0.65 + vLimBookVar * 0.35 );
-        diffuseColor.rgb *= patina;
+        vec3 patina = mix( vec3(0.84, 0.84, 0.83), vec3(1.10, 1.08, 1.04), shelfBayNoise * 0.65 + vLimBookVar * 0.35 );
+        // Apply subtle zone wood shift (e.g. pale natural birch in Pale Vault, aged dark oak in Atrium)
+        diffuseColor.rgb *= patina * mix( vec3(1.0), uWoodTint, 0.58 );
+        `
+      );
+    } else if (uvMode === 'wood') {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        diffuseColor.rgb *= uWoodTint;
+        `
+      );
+    } else if (uvMode === 'bookprop') {
+      // Save un-tinted layered paper color from map_fragment, then restore on page edges after vColor!
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        vec3 limPaperSample = diffuseColor.rgb;
+        `
+      );
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        diffuseColor.rgb = mix( diffuseColor.rgb, limPaperSample, clamp( vLimPageMask, 0.0, 1.0 ) );
         `
       );
     }
 
-    // Inject realistic chasm AO, volumetric shafts, and multi-biome horizon/abyss fog
+    // Inject chasm AO, volumetric shafts, and multi-biome horizon/abyss fog
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <opaque_fragment>',
       `
@@ -214,20 +276,16 @@ export function applyLiminalAtmosphere(
       float dist = length( viewVec );
       vec3 viewDir = viewVec / max( dist, 0.0001 );
 
-      // 1. Realistic narrow-chasm & abyssal depth occlusion (grounded contrast like Photos 2, 3, 4 & 5!)
       float abyssDepth = clamp( ( -10.5 - vLimWorldPos.y ) / 68.0, 0.0, 1.0 );
-      // Subtle slot-chasm darkening on vertical faces below player height
       float verticalWall = clamp( 1.0 - abs( normal.y ), 0.0, 1.0 );
       float slotShadow = mix( 1.0, 0.62, verticalWall * clamp( ( cameraPosition.y - 1.2 - vLimWorldPos.y ) / 9.0, 0.0, 1.0 ) );
       outgoingLight *= slotShadow * mix( 1.0, 0.08, abyssDepth * abyssDepth );
 
-      // 2. Diagonal drifting volumetric dust shafts
       vec2 shaftUv = vLimWorldPos.xz * 0.032 + vec2( vLimWorldPos.y * 0.014, -vLimWorldPos.y * 0.011 ) + vec2( uTime * 0.004, uTime * 0.0025 );
       float shaftPattern = limNoise2( shaftUv ) * 0.65 + limNoise2( shaftUv * 2.3 - uTime * 0.006 ) * 0.35;
       float shaftMask = smoothstep( 0.54, 0.89, shaftPattern ) * ( 1.0 - abyssDepth * 0.90 );
-      outgoingLight += diffuseColor.rgb * uShaftColor * ( shaftMask * 0.24 );
+      outgoingLight += diffuseColor.rgb * uShaftColor * ( shaftMask * 0.22 );
 
-      // 3. Multi-biome Volumetric Fog (crisp close-up books + smooth zone-tinted atmosphere)
       float effectiveDist = max( 0.0, dist - 4.5 );
       float horizFog = 1.0 - exp( -pow( effectiveDist * uFogDensity, 1.26 ) );
       horizFog = clamp( horizFog, 0.0, 0.97 );

@@ -10,7 +10,6 @@ import {
 import { ProceduralTextureLibrary } from '../graphics/ProceduralTextures';
 import { AtmosphereUniforms, applyLiminalAtmosphere } from '../graphics/AtmosphereShader';
 import { SoundEngine, SurfaceMaterial } from '../audio/SoundEngine';
-import { DREAM_FRAGMENTS } from './DreamLore';
 import { sampleZoneAt, ZoneId } from './ZoneSystem';
 
 // Core architectural dimensions:
@@ -18,7 +17,7 @@ import { sampleZoneAt, ZoneId } from './ZoneSystem';
 export const SHELF_WIDTH = 0.90;
 export const CHASM_GAP = 1.00;
 export const GRID_PITCH = SHELF_WIDTH + CHASM_GAP; // 1.90m
-export const CEILING_Y = 11.2; // Baseline reference ceiling at entrance
+export const CEILING_Y = 11.2;
 export const ENTRANCE_FRONT_Z = -2.60;
 export const FIRST_ROW_Z = ENTRANCE_FRONT_Z - CHASM_GAP - SHELF_WIDTH * 0.5; // -4.05m
 
@@ -40,36 +39,36 @@ export interface AABBCollider {
   climbable: boolean;
 }
 
-export interface InteractiveBeacon {
-  id: string;
-  position: THREE.Vector3;
-  kindled: boolean;
-  alwaysLit: boolean;
-  fragmentIndex: number;
-  bulbMesh: THREE.Mesh;
-  haloSprite: THREE.Sprite;
-  folioGroup: THREE.Group | null;
-}
-
 interface FlickeringFixture {
   pos: THREE.Vector3;
   tubeMesh: THREE.Mesh;
   halo: THREE.Sprite;
   phase: number;
-  brokenSeverity: number; // 0 = steady fluorescent, >0 = flickering & buzzing!
+  brokenSeverity: number;
   currentBrightness: number;
-  isCoolTube: boolean;
+  switchedOffBehind: boolean;
+  seenLit: boolean;
 }
 
-interface MutableRealityProp {
-  group: THREE.Group;
+interface MutableWallShift {
+  mesh: THREE.Mesh;
+  crownMesh: THREE.Mesh;
+  collider: AABBCollider;
   posA: THREE.Vector3;
   posB: THREE.Vector3;
   rotYA: number;
   rotYB: number;
+  sx: number;
+  sy: number;
+  sz: number;
   stateB: boolean;
   seenCurrentState: boolean;
   behindTimer: number;
+}
+
+interface SwayingPlaque {
+  pivot: THREE.Group;
+  phase: number;
 }
 
 interface WhisperNode {
@@ -81,19 +80,20 @@ export interface CellSample {
   occupied: boolean;
   topY: number;
   orientation: 'X' | 'Z';
-  /** True when adjacent shelves fuse flush together into wide 2x/3x walkable platforms! */
   widePlatform: boolean;
-  /** True when bookcase slices continuously from the bottomless abyss all the way through the upper ceiling! */
   pierceCeiling: boolean;
-  /** Bottom Y of overhead 3D hanging bookcase / lintel above this cell (null = open sky/lattice shaft!) */
   ceilingBottomY: number | null;
-  /** Zone III multi-tier overhead wooden/book lattice trusses */
+  /** Low sagging bookcase lintel (~1.08m clearance above deck) for Sprint-Sliding underneath! */
+  slideBeamBottomY: number | null;
   hasOpenLatticeTruss: boolean;
-  /** Cold linear fluorescent tube mounted under the hanging ceiling block */
   hasFluorescentTube: boolean;
-  isBeaconPeak: boolean;
-  beaconAlwaysLit: boolean;
   isDeepTerrace: boolean;
+  /** Zone 6 (Photo 8): Walkable plaza whose floor itself is flush upward-facing book spines! */
+  isBookFloor: boolean;
+  /** Zone 9: Card-catalog cabinet surface with protruding climbable drawers */
+  isCatalogCabinet: boolean;
+  /** Zone 7 (Photo 7): Narrow iron railing along atrium gallery edge */
+  hasIronRailing: boolean;
   zoneId: ZoneId;
   seamIntensity: number;
 }
@@ -107,6 +107,9 @@ interface LowerSegment {
   pierceCeiling: boolean;
   orientation: 'X' | 'Z';
   seamIntensity: number;
+  zoneId: ZoneId;
+  isCatalog: boolean;
+  hasIronRailing: boolean;
 }
 
 interface CeilingBlock {
@@ -125,9 +128,9 @@ interface NearChunkData {
   cz: number;
   group: THREE.Group;
   colliders: AABBCollider[];
-  beacons: InteractiveBeacon[];
   flickers: FlickeringFixture[];
-  mutables: MutableRealityProp[];
+  mutables: MutableWallShift[];
+  plaques: SwayingPlaque[];
   whispers: WhisperNode[];
 }
 
@@ -142,50 +145,59 @@ export class WorldGenerator {
 
   // Materials
   private bookcaseMat!: THREE.MeshStandardMaterial;
+  private catalogMat!: THREE.MeshStandardMaterial;
   private woodMat!: THREE.MeshStandardMaterial;
+  private bookPropMat!: THREE.MeshStandardMaterial;
   private ceilingMat!: THREE.MeshStandardMaterial;
   private marbleMat!: THREE.MeshStandardMaterial;
   private marbleOpaqueMat!: THREE.MeshStandardMaterial;
   private bulbLitMat!: THREE.MeshBasicMaterial;
-  private bulbDimMat!: THREE.MeshBasicMaterial;
   private tubeSteadyMat!: THREE.MeshBasicMaterial;
-  private bronzeMat!: THREE.MeshStandardMaterial;
-  private pageMat!: THREE.MeshStandardMaterial;
-  private abyssSparkMat!: THREE.MeshBasicMaterial;
+  private lightSlitMat!: THREE.MeshBasicMaterial;
+  private ironMat!: THREE.MeshStandardMaterial;
+  private plaqueMats: THREE.MeshStandardMaterial[] = [];
 
   // Unit geometries
   private topAlignedBoxGeo!: THREE.BoxGeometry;
-  private bottomAlignedBoxGeo!: THREE.BoxGeometry; // Bottom at Y=0, extends UP to Y=+1 (for 3D hanging ceiling blocks!)
+  private bottomAlignedBoxGeo!: THREE.BoxGeometry;
   private centerBoxGeo!: THREE.BoxGeometry;
-  private lampCylinderGeo!: THREE.CylinderGeometry;
-  private lampBaseGeo!: THREE.CylinderGeometry;
 
   // Entrance Terrace permanent objects
   private entranceGroup = new THREE.Group();
   private entranceReflector: Reflector | null = null;
   private entranceColliders: AABBCollider[] = [];
-  private entranceBeacons: InteractiveBeacon[] = [];
 
   // Recursive Fall ceiling breakthrough shaft
   private ceilingShaftGroup = new THREE.Group();
   private ceilingHolePos: { x: number; z: number; active: boolean } = { x: 0, z: 0, active: false };
 
-  // Dynamic PointLight pool (shared between Beacons & Closest Fluorescent Tubes!)
+  // Peripheral Shadow Presence ("краем глаза")
+  private shadowGroup = new THREE.Group();
+  private shadowBodyMats: THREE.MeshBasicMaterial[] = [];
+  private shadowActive = false;
+  private shadowRetreating = false;
+  private shadowTimer = 0;
+  private shadowMaxLife = 2.4;
+  private shadowRetreatTimer = 0;
+  private shadowSpawnCooldown = 9.0;
+  private shadowStartPos = new THREE.Vector3();
+  private shadowHidePos = new THREE.Vector3();
+
+  // Dynamic PointLight pool
   private dynamicLightPool: THREE.PointLight[] = [];
 
   // Active streamed chunks
   private nearChunks = new Map<string, NearChunkData>();
   private farSuperChunks = new Map<string, THREE.Group>();
-  private kindledBeaconIds = new Set<string>();
 
   // Spatial AABB collider hash
   private spatialGrid = new Map<string, AABBCollider[]>();
   private readonly spatialCellSize = 4.0;
 
-  private nearRadius = 4; // ~92m full 3D architectural detail
-  private farRadius = 5;  // ~270m megastructure horizon
-  private quality: GraphicsQuality = 'ultra';
-  private globalRealityShiftCooldown = 8.0;
+  private nearRadius = 4;
+  private farRadius = 5;
+  private globalRealityShiftCooldown = 6.0;
+  private lightOffBehindCooldown = 12.0;
   private globalBuzzCooldown = 0.0;
 
   constructor(
@@ -203,6 +215,7 @@ export class WorldGenerator {
 
     this.initGeometriesAndMaterials();
     this.initDynamicLightPool();
+    this.initPeripheralShadowFigure();
     this.scene.add(this.ceilingShaftGroup);
     this.buildEntranceArchitecture();
   }
@@ -211,12 +224,7 @@ export class WorldGenerator {
     return this.seed;
   }
 
-  public getKindledCount(): number {
-    return this.kindledBeaconIds.size;
-  }
-
   public setQuality(q: GraphicsQuality): void {
-    this.quality = q;
     if (q === 'ultra') {
       this.nearRadius = 4;
       this.farRadius = 5;
@@ -242,8 +250,6 @@ export class WorldGenerator {
     this.bottomAlignedBoxGeo.translate(0, 0.5, 0);
 
     this.centerBoxGeo = new THREE.BoxGeometry(1, 1, 1);
-    this.lampCylinderGeo = new THREE.CylinderGeometry(0.17, 0.19, 0.36, 14);
-    this.lampBaseGeo = new THREE.CylinderGeometry(0.22, 0.25, 0.09, 14);
 
     this.bookcaseMat = new THREE.MeshStandardMaterial({
       map: this.textures.bookcase.map,
@@ -255,6 +261,16 @@ export class WorldGenerator {
     });
     applyLiminalAtmosphere(this.bookcaseMat, this.atmosphere, 'bookcase', 'books');
 
+    this.catalogMat = new THREE.MeshStandardMaterial({
+      map: this.textures.catalogCabinet.map,
+      normalMap: this.textures.catalogCabinet.normalMap,
+      normalScale: new THREE.Vector2(1.5, 1.5),
+      roughnessMap: this.textures.catalogCabinet.roughnessMap,
+      roughness: 0.92,
+      metalness: 0.08,
+    });
+    applyLiminalAtmosphere(this.catalogMat, this.atmosphere, 'bookcase', 'catalog');
+
     this.woodMat = new THREE.MeshStandardMaterial({
       map: this.textures.wood.map,
       normalMap: this.textures.wood.normalMap,
@@ -264,6 +280,17 @@ export class WorldGenerator {
       metalness: 0.04,
     });
     applyLiminalAtmosphere(this.woodMat, this.atmosphere, 'wood', 'oak');
+
+    // Dedicated Book Cover & Paper Page-Block material (ZERO wood plank texture!)
+    this.bookPropMat = new THREE.MeshStandardMaterial({
+      map: this.textures.bookProp.map,
+      normalMap: this.textures.bookProp.normalMap,
+      normalScale: new THREE.Vector2(1.15, 1.15),
+      roughnessMap: this.textures.bookProp.roughnessMap,
+      roughness: 0.88,
+      metalness: 0.02,
+    });
+    applyLiminalAtmosphere(this.bookPropMat, this.atmosphere, 'bookprop', 'tomeprop');
 
     this.ceilingMat = new THREE.MeshStandardMaterial({
       map: this.textures.ceilingBooks.map,
@@ -298,46 +325,84 @@ export class WorldGenerator {
     applyLiminalAtmosphere(this.marbleOpaqueMat, this.atmosphere, 'marble', 'marb_opq');
 
     this.bulbLitMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0xfff1d6),
-    });
-
-    this.bulbDimMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0x8a643d),
+      color: new THREE.Color(0xefe2cc),
     });
 
     this.tubeSteadyMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(0xdcf2ff),
     });
 
-    this.bronzeMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0x26211c),
-      roughness: 0.45,
-      metalness: 0.62,
+    this.lightSlitMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(0xdce4ea),
     });
-    applyLiminalAtmosphere(this.bronzeMat, this.atmosphere, 'none', 'bronze');
 
-    this.pageMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0xdad0be),
-      roughness: 0.88,
-      metalness: 0.0,
-      emissive: new THREE.Color(0x241e16),
-      emissiveIntensity: 0.30,
+    this.ironMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0x1e1d1b),
+      roughness: 0.48,
+      metalness: 0.68,
     });
-    applyLiminalAtmosphere(this.pageMat, this.atmosphere, 'none', 'page');
+    applyLiminalAtmosphere(this.ironMat, this.atmosphere, 'none', 'iron');
 
-    this.abyssSparkMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0xe6b473),
+    this.plaqueMats = this.textures.sectorPlaques.map((tex, i) => {
+      const m = new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.62,
+        metalness: 0.45,
+      });
+      applyLiminalAtmosphere(m, this.atmosphere, 'none', `plaque_${i}`);
+      return m;
     });
   }
 
   private initDynamicLightPool(): void {
-    // 8 pooled dynamic point lights smoothly assigned to closest beacons & ceiling fluorescent tubes!
     for (let i = 0; i < 8; i++) {
-      const pl = new THREE.PointLight(0xffcb85, 0, 25, 1.65);
+      const pl = new THREE.PointLight(0xc2e8ff, 0, 26, 1.65);
       pl.castShadow = false;
       this.scene.add(pl);
       this.dynamicLightPool.push(pl);
     }
+  }
+
+  /**
+   * Builds a tall, dark, elusive human-proportioned silhouette that ONLY appears in peripheral vision
+   * ("краем глаза") and slips behind a shelf edge the instant you turn toward it!
+   */
+  private initPeripheralShadowFigure(): void {
+    this.shadowGroup.visible = false;
+    this.shadowBodyMats = [];
+
+    const makePart = (geo: THREE.BufferGeometry, y: number, opacity: number) => {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x030304,
+        transparent: true,
+        opacity,
+        depthWrite: false,
+      });
+      this.shadowBodyMats.push(mat);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.y = y;
+      this.shadowGroup.add(mesh);
+    };
+
+    // Tall coat/torso silhouette + shoulders + slightly bowed head (1.84m tall)
+    makePart(new THREE.CylinderGeometry(0.16, 0.23, 1.38, 10), 0.72, 0.84);
+    makePart(new THREE.SphereGeometry(0.21, 10, 8), 1.40, 0.80);
+    makePart(new THREE.SphereGeometry(0.115, 10, 8), 1.69, 0.86);
+
+    // Soft dark penumbra aura so edges look like smoky shadow rather than hard geometry
+    const auraMat = new THREE.SpriteMaterial({
+      map: this.textures.glowSprite,
+      color: 0x020203,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+    });
+    const aura = new THREE.Sprite(auraMat);
+    aura.position.set(0, 0.98, 0);
+    aura.scale.set(0.95, 2.15, 1.0);
+    this.shadowGroup.add(aura);
+
+    this.scene.add(this.shadowGroup);
   }
 
   public setCeilingBreakthroughHole(active: boolean, x = 0, z = 0): void {
@@ -345,7 +410,6 @@ export class WorldGenerator {
     this.ceilingShaftGroup.clear();
     if (!active) return;
 
-    // Build a 4-walled vertical book shaft high above the ceiling opening so player plunges down through it!
     const holeHalf = 3.2;
     const shaftBottom = 14.0;
     const shaftHeight = 32.0;
@@ -367,31 +431,27 @@ export class WorldGenerator {
   private buildEntranceArchitecture(): void {
     this.entranceGroup.clear();
     this.entranceColliders = [];
-    this.entranceBeacons = [];
 
     const terraceW = 17.1;
     const terraceD = 12.6;
     const terraceCenterZ = ENTRANCE_FRONT_Z + terraceD * 0.5;
 
-    // 1. Opaque Stone Pier
     const terracePier = new THREE.Mesh(this.topAlignedBoxGeo, this.marbleOpaqueMat);
     terracePier.position.set(0, -0.015, terraceCenterZ);
     terracePier.scale.set(terraceW, ABYSS_SHELF_HEIGHT, terraceD);
     this.entranceGroup.add(terracePier);
 
-    // 2. Planar Reflector
     const reflGeo = new THREE.PlaneGeometry(terraceW, terraceD);
     this.entranceReflector = new Reflector(reflGeo, {
       clipBias: 0.003,
       textureWidth: Math.min(1024, window.innerWidth),
       textureHeight: Math.min(1024, window.innerHeight),
-      color: 0x5c4a38,
+      color: 0x4b4036,
     });
     this.entranceReflector.rotation.x = -Math.PI / 2;
     this.entranceReflector.position.set(0, 0.0, terraceCenterZ);
     this.entranceGroup.add(this.entranceReflector);
 
-    // 3. Marble Top Veneer
     const topVeneerGeo = new THREE.PlaneGeometry(terraceW, terraceD);
     topVeneerGeo.rotateX(-Math.PI / 2);
     const terraceTopVeneer = new THREE.Mesh(topVeneerGeo, this.marbleMat);
@@ -415,7 +475,6 @@ export class WorldGenerator {
       climbable: true,
     });
 
-    // 4. Full-height Entrance Walls piercing straight through the upper ceiling!
     const wallSpecs: Array<{ x: number; z: number; sx: number; sz: number }> = [
       { x: -terraceW * 0.5 - 0.45, z: terraceCenterZ, sx: 0.95, sz: terraceD + 1.2 },
       { x: terraceW * 0.5 + 0.45, z: terraceCenterZ, sx: 0.95, sz: terraceD + 1.2 },
@@ -440,7 +499,7 @@ export class WorldGenerator {
       });
     }
 
-    // Stepped 3D Book-Ceiling Bays directly above the Entrance Terrace (non-flat coffered heights!)
+    // Stepped 3D Book-Ceiling Bays above Entrance Terrace
     for (let bz = -1; bz <= 3; bz++) {
       for (let bx = -2; bx <= 2; bx++) {
         const cx = bx * 3.4;
@@ -453,7 +512,7 @@ export class WorldGenerator {
       }
     }
 
-    // Warm plinth sconces along entrance terrace edges
+    // Subtle non-interactive plinth sconces along entrance terrace edges for realistic marble reflections
     const sconceCoords: Array<[number, number]> = [
       [-8.15, -1.6],
       [-8.15, 2.8],
@@ -464,80 +523,46 @@ export class WorldGenerator {
       const glow = new THREE.Sprite(
         new THREE.SpriteMaterial({
           map: this.textures.glowSprite,
-          color: 0xf2b26b,
+          color: 0xd9b88c,
           blending: THREE.AdditiveBlending,
           transparent: true,
-          opacity: 0.65,
+          opacity: 0.48,
           depthWrite: false,
         })
       );
       glow.position.set(sx, 0.28, sz);
-      glow.scale.set(1.5, 1.1, 1.0);
+      glow.scale.set(1.3, 0.95, 1.0);
       this.entranceGroup.add(glow);
 
-      const miniBulb = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), this.bulbLitMat);
+      const miniBulb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), this.bulbLitMat);
       miniBulb.position.set(sx, 0.16, sz);
       this.entranceGroup.add(miniBulb);
     }
 
-    const entranceLightL = new THREE.PointLight(0xebb071, 2.1, 22, 1.6);
+    const entranceLightL = new THREE.PointLight(0xd8bd98, 1.65, 20, 1.6);
     entranceLightL.position.set(-6.8, 1.6, -1.2);
     this.entranceGroup.add(entranceLightL);
 
-    const entranceLightR = new THREE.PointLight(0xebb071, 2.1, 22, 1.6);
+    const entranceLightR = new THREE.PointLight(0xd8bd98, 1.65, 20, 1.6);
     entranceLightR.position.set(6.8, 1.6, -1.2);
     this.entranceGroup.add(entranceLightR);
-
-    // Pedestal with first Folio near entrance right corner
-    const pedestalX = 4.8;
-    const pedestalZ = -1.35;
-    const ped = new THREE.Mesh(this.topAlignedBoxGeo, this.woodMat);
-    ped.position.set(pedestalX, 0.96, pedestalZ);
-    ped.scale.set(0.62, 0.96, 0.48);
-    this.entranceGroup.add(ped);
-    this.entranceColliders.push({
-      minX: pedestalX - 0.32,
-      maxX: pedestalX + 0.32,
-      minY: 0,
-      maxY: 0.98,
-      minZ: pedestalZ - 0.25,
-      maxZ: pedestalZ + 0.25,
-      surface: 'wood',
-      climbable: false,
-    });
-
-    const entranceBeacon = this.createBeaconObject(
-      'entrance_lectern',
-      new THREE.Vector3(pedestalX, 0.96, pedestalZ),
-      true,
-      0,
-      this.entranceGroup
-    );
-    this.entranceBeacons.push(entranceBeacon);
 
     this.registerInitialColliders();
     this.scene.add(this.entranceGroup);
   }
 
   /**
-   * Universal Procedural Megastructure Evaluator for cell (gx, gz):
-   * Implements:
-   *  - 5 Distinct Reference-Photo Zones with smooth stitched borders ("склейки")
-   *  - 50% Walking / 50% Parkour: Long continuous intersecting shelf ridges + wide 2x/3x merged platforms!
-   *  - Dense high bookcase walls blocking distant sightlines + walk-through rectangular bookcase portals (NO doors!)
-   *  - Non-flat 3D variable-height hanging ceiling bookcases + shelves piercing both abyss & ceiling!
+   * Universal 9-Sector Procedural Megastructure Evaluator (ZERO lamps with notes, ZERO doors!).
    */
   public evaluateGridCell(gx: number, gz: number): CellSample {
     const wx = gx * GRID_PITCH;
     const wz = FIRST_ROW_Z + gz * GRID_PITCH;
 
-    // Clear space for Recursive Fall ceiling breakthrough shaft when active!
     const inFallHole =
       this.ceilingHolePos.active &&
       Math.abs(wx - this.ceilingHolePos.x) < 3.4 &&
       Math.abs(wz - this.ceilingHolePos.z) < 3.4;
 
-    // Inside Entrance Terrace footprint: handled by permanent EntranceGroup
     if (wz > ENTRANCE_FRONT_Z - 0.3 && wz < 10.9 && Math.abs(wx) < 9.7) {
       return {
         occupied: false,
@@ -546,11 +571,13 @@ export class WorldGenerator {
         widePlatform: false,
         pierceCeiling: false,
         ceilingBottomY: null,
+        slideBeamBottomY: null,
         hasOpenLatticeTruss: false,
         hasFluorescentTube: false,
-        isBeaconPeak: false,
-        beaconAlwaysLit: false,
         isDeepTerrace: false,
+        isBookFloor: false,
+        isCatalogCabinet: false,
+        hasIronRailing: false,
         zoneId: 'entrance_amber',
         seamIntensity: 0,
       };
@@ -562,18 +589,19 @@ export class WorldGenerator {
     const zone = zoneSample.primary;
     const seam = zoneSample.seamIntensity;
 
-    // Compute variable 3D ceiling underside height for this cell based on Zone & noise!
     const ceilBottomY = inFallHole ? null : this.computeVariableCeilingY(gx, gz, zone, seam);
     const hasOpenLatticeTruss = !inFallHole && zone === 'lattice_canopy';
     const hasFluorescentTube =
       !inFallHole &&
       ceilBottomY !== null &&
-      (zone === 'fluorescent_void' || (seam > 0.45 && zoneSample.secondary === 'fluorescent_void')) &&
+      (zone === 'fluorescent_void' ||
+        (zone === 'catalog_well' && Math.abs(gx) % 6 === 1) ||
+        (seam > 0.42 && zoneSample.secondary === 'fluorescent_void')) &&
       Math.abs(gx) % 3 === 1 &&
       Math.abs(gz) % 4 === 1;
 
     // =========================================================================
-    // ZONE I: ENTRANCE STEPPED CASCADE (forwardSteps -4..22, |gx| <= 8)
+    // ZONE 1: ENTRANCE STEPPED CASCADE (forwardSteps -4..22, |gx| <= 8)
     // =========================================================================
     if (forwardSteps >= -4 && forwardSteps <= 22 && Math.abs(gx) <= 8) {
       const absGx = Math.abs(gx);
@@ -584,8 +612,6 @@ export class WorldGenerator {
         const flankOut = absGx - 5;
         const rawFlankY = clamp(5.2 + flankOut * 1.55 - forwardSteps * 0.54, -7.2, 9.4);
         const flankTopY = lerp(rawFlankY, macroBaseY, zoneBlend);
-        const isIconicLeftLamp = gx === -5 && forwardSteps === 2;
-        const isIconicRightLamp = gx === 6 && forwardSteps === 6;
         const pierce = flankOut >= 2 && forwardSteps < 6;
 
         return {
@@ -595,11 +621,13 @@ export class WorldGenerator {
           widePlatform: false,
           pierceCeiling: pierce,
           ceilingBottomY: ceilBottomY,
+          slideBeamBottomY: null,
           hasOpenLatticeTruss: false,
           hasFluorescentTube: false,
-          isBeaconPeak: isIconicLeftLamp || isIconicRightLamp,
-          beaconAlwaysLit: true,
           isDeepTerrace: false,
+          isBookFloor: false,
+          isCatalogCabinet: false,
+          hasIronRailing: false,
           zoneId: zone,
           seamIntensity: seam,
         };
@@ -613,11 +641,13 @@ export class WorldGenerator {
           widePlatform: false,
           pierceCeiling: true,
           ceilingBottomY: ceilBottomY,
+          slideBeamBottomY: null,
           hasOpenLatticeTruss: false,
           hasFluorescentTube: false,
-          isBeaconPeak: false,
-          beaconAlwaysLit: false,
           isDeepTerrace: false,
+          isBookFloor: false,
+          isCatalogCabinet: false,
+          hasIronRailing: false,
           zoneId: zone,
           seamIntensity: seam,
         };
@@ -628,8 +658,6 @@ export class WorldGenerator {
         const centerBowl = (4 - absGx) * 0.19 * smoothRange(1, 7, forwardSteps);
         const rawCascadeY = -0.26 - forwardDrop - centerBowl;
         const topY = lerp(rawCascadeY, macroBaseY, zoneBlend);
-
-        // At bottom of entrance steps (forwardSteps 15..20), form a welcoming 3-cell wide landing platform!
         const isBottomLanding = forwardSteps >= 15 && forwardSteps <= 19 && absGx <= 1;
         const breakHash = hash2i(gx, gz, this.seed + 71);
         const isCrossBreak =
@@ -646,11 +674,13 @@ export class WorldGenerator {
           widePlatform: isBottomLanding,
           pierceCeiling: false,
           ceilingBottomY: ceilBottomY,
+          slideBeamBottomY: null,
           hasOpenLatticeTruss: false,
           hasFluorescentTube: false,
-          isBeaconPeak: gx === 0 && forwardSteps === 17,
-          beaconAlwaysLit: false,
           isDeepTerrace: false,
+          isBookFloor: false,
+          isCatalogCabinet: false,
+          hasIronRailing: false,
           zoneId: zone,
           seamIntensity: seam,
         };
@@ -658,49 +688,35 @@ export class WorldGenerator {
     }
 
     // =========================================================================
-    // INFINITE MULTI-ZONE LABYRINTH (50% Walking Ridges & Platforms / 50% Parkour!)
+    // 9-SECTOR INFINITE LABYRINTH
     // =========================================================================
     const baseY = this.sampleMacroElevation(gx, gz, distFromEntrance);
     const detailHash = hash2i(gx, gz, this.seed + 2029);
 
-    // 1. Rare Sunken Stone Reading Islands (in deeper regions > 175m)
-    const terrBlockX = Math.floor((gx + 8) / 44);
-    const terrBlockZ = Math.floor((gz + 8) / 44);
-    if (distFromEntrance > 175 && hash2i(terrBlockX, terrBlockZ, this.seed + 9901) < 0.28) {
-      const cgx = terrBlockX * 44 + 22;
-      const cgz = terrBlockZ * 44 + 22;
-      if (Math.abs(gx - cgx) <= 2 && Math.abs(gz - cgz) <= 2) {
-        const islandY = this.sampleMacroElevation(cgx, cgz, distFromEntrance);
-        return {
-          occupied: true,
-          topY: islandY,
-          orientation: 'X',
-          widePlatform: true,
-          pierceCeiling: false,
-          ceilingBottomY: ceilBottomY !== null ? Math.max(ceilBottomY, islandY + 7.5) : null,
-          hasOpenLatticeTruss,
-          hasFluorescentTube,
-          isBeaconPeak: gx === cgx && gz === cgz,
-          beaconAlwaysLit: false,
-          isDeepTerrace: true,
-          zoneId: zone,
-          seamIntensity: seam,
-        };
-      }
-    }
-
-    // 2. Intersecting Continuous Walkable Ridges & Wide Double/Triple Merged Platforms!
+    // 1. Walkable Intersecting Ridge & Hub Network (with Slide-Beams & Wallrun Chasms!)
     const network = this.evaluateWalkableRidgeNetwork(gx, gz);
     if (network.onRidge) {
-      // Check if a towering Portal Wall crosses this ridge (Photo 4 nested portals — NO doors, pure archway!)
       const isPortalCrossing =
         (zone === 'enclosed_portals' || seam > 0.35) &&
         ((network.axis === 'Z' && Math.abs(gz) % 14 === 0) ||
           (network.axis === 'X' && Math.abs(gx) % 14 === 0));
 
-      const walkY = baseY + (network.isWideHub ? 0.0 : (detailHash - 0.5) * 0.18);
-      // Portal lintel hangs 5.0m above the walkway so you walk/jump cleanly underneath a massive bookcase arch!
+      const walkY = baseY + (network.isWideHub ? 0.0 : (detailHash - 0.5) * 0.16);
       const portalLintelY = isPortalCrossing ? walkY + 5.0 : ceilBottomY;
+
+      // Low sagging bookcase lintel (~1.08m clearance!) across avenues in 'tilted_subsidence' & seams -> Sprint-Slide!
+      const hasSlideBeam =
+        !inFallHole &&
+        !network.isIntentionalJumpGap &&
+        !isPortalCrossing &&
+        (zone === 'tilted_subsidence' || (zone === 'enclosed_portals' && detailHash > 0.86) || seam > 0.55) &&
+        ((network.axis === 'Z' && Math.abs(gz) % 13 === 7) ||
+          (network.axis === 'X' && Math.abs(gx) % 13 === 7));
+
+      // In Zone 6 ('pale_birch_vault', Photo 8!), wide avenue plazas have FLUSH BOOK-SPINE FLOORS!
+      const isBookFloor = zone === 'pale_birch_vault' && network.isWideHub;
+      // In Zone 7 ('cathedral_atrium', Photo 7!), narrow gallery ridges carry dark wrought-iron railings!
+      const hasRailing = zone === 'cathedral_atrium' && !network.isWideHub && !network.isIntentionalJumpGap;
 
       return {
         occupied: !network.isIntentionalJumpGap,
@@ -709,56 +725,317 @@ export class WorldGenerator {
         widePlatform: network.isWideHub,
         pierceCeiling: false,
         ceilingBottomY: inFallHole ? null : portalLintelY,
+        slideBeamBottomY: hasSlideBeam ? walkY + 1.08 : null,
         hasOpenLatticeTruss,
         hasFluorescentTube,
-        isBeaconPeak: network.isHubCenter && hash2i(gx, gz, this.seed + 613) < 0.42,
-        beaconAlwaysLit: false,
         isDeepTerrace: false,
+        isBookFloor,
+        isCatalogCabinet: zone === 'catalog_well',
+        hasIronRailing: hasRailing,
         zoneId: zone,
         seamIntensity: seam,
       };
     }
 
-    // 3. Stepped Climbable Beacon Towers (rewarding parkour side-ascents!)
+    // 2. Stepped Climbable Towers (built for Vertical Wallrun -> Mantle!)
     const towerPeriod = 24;
     const tx = Math.floor(gx / towerPeriod);
     const tz = Math.floor(gz / towerPeriod);
     const towerRoll = hash2i(tx, tz, this.seed + 4409);
-    if (distFromEntrance > 46 && towerRoll < 0.56) {
+    if (distFromEntrance > 46 && towerRoll < 0.48) {
       const peakGx = tx * towerPeriod + 6 + Math.floor(hash2i(tx, tz, this.seed + 4421) * 12);
       const peakGz = tz * towerPeriod + 6 + Math.floor(hash2i(tx, tz, this.seed + 4447) * 12);
       const cheb = Math.max(Math.abs(gx - peakGx), Math.abs(gz - peakGz));
       if (cheb <= 2) {
         const peakBase = this.sampleMacroElevation(peakGx, peakGz, distFromEntrance);
-        const tier = 2 - cheb; // 0..2
-        const stepTopY = peakBase + 0.85 + tier * 1.02;
-        const safeCeil = ceilBottomY !== null ? Math.max(ceilBottomY, stepTopY + 4.8) : null;
+        const tier = 2 - cheb;
+        // 1.38m per tier -> showcases Vertical Wallrun (2-3 steps up the face) into Mantle!
+        const stepTopY = peakBase + 1.10 + tier * 1.38;
+        const safeCeil = ceilBottomY !== null ? Math.max(ceilBottomY, stepTopY + 5.2) : null;
         return {
           occupied: true,
           topY: stepTopY,
           orientation: cheb % 2 === 0 ? 'Z' : 'X',
-          widePlatform: cheb === 0, // Wide 1.9m x 1.9m summit crown!
+          widePlatform: cheb === 0,
           pierceCeiling: false,
           ceilingBottomY: inFallHole ? null : safeCeil,
+          slideBeamBottomY: null,
           hasOpenLatticeTruss,
           hasFluorescentTube,
-          isBeaconPeak: cheb === 0,
-          beaconAlwaysLit: towerRoll < 0.20,
           isDeepTerrace: false,
+          isBookFloor: zone === 'pale_birch_vault' && cheb === 0,
+          isCatalogCabinet: zone === 'catalog_well',
+          hasIronRailing: false,
           zoneId: zone,
           seamIntensity: seam,
         };
       }
     }
 
-    // 4. Zone-Specific Dense Flanking Architecture & Sightline-Blocking High Bookcases!
     const blockOrient: 'X' | 'Z' =
       fbm2D(Math.floor(gx / 7) * 0.45, Math.floor(gz / 7) * 0.45, this.seed + 313, 2) > 0.5
         ? 'Z'
         : 'X';
 
+    // =========================================================================
+    // ZONE 6: PALE BIRCH VAULT & BOOK-FLOOR PLAZAS (Reference Photo 8!)
+    // =========================================================================
+    if (zone === 'pale_birch_vault') {
+      // Strict orthogonal geometric monoliths + wide recessed Book-Floor plazas!
+      const modX = ((gx % 10) + 10) % 10;
+      const modZ = ((gz % 10) + 10) % 10;
+
+      // Monolithic pale-birch columns piercing straight into the coffered book ceiling!
+      if ((modX === 0 || modX === 9) && modZ >= 2 && modZ <= 7) {
+        return {
+          occupied: true,
+          topY: UPPER_VOID_TOP_Y,
+          orientation: 'Z',
+          widePlatform: false,
+          pierceCeiling: true,
+          ceilingBottomY: null,
+          slideBeamBottomY: null,
+          hasOpenLatticeTruss: false,
+          hasFluorescentTube: false,
+          isDeepTerrace: false,
+          isBookFloor: false,
+          isCatalogCabinet: false,
+          hasIronRailing: false,
+          zoneId: zone,
+          seamIntensity: seam,
+        };
+      }
+
+      // Surreal wide Book-Floor Plaza (3x5 cells) surrounded by 1m chasm slots!
+      if (modX >= 3 && modX <= 6 && modZ >= 2 && modZ <= 7) {
+        return {
+          occupied: true,
+          topY: baseY,
+          orientation: 'Z',
+          widePlatform: true,
+          pierceCeiling: false,
+          ceilingBottomY: ceilBottomY,
+          slideBeamBottomY: null,
+          hasOpenLatticeTruss: false,
+          hasFluorescentTube: false,
+          isDeepTerrace: false,
+          isBookFloor: true,
+          isCatalogCabinet: false,
+          hasIronRailing: false,
+          zoneId: zone,
+          seamIntensity: seam,
+        };
+      }
+
+      return {
+        occupied: detailHash > 0.35,
+        topY: baseY + (detailHash > 0.72 ? 2.4 : 0.0),
+        orientation: modZ < 5 ? 'Z' : 'X',
+        widePlatform: false,
+        pierceCeiling: false,
+        ceilingBottomY: ceilBottomY,
+        slideBeamBottomY: null,
+        hasOpenLatticeTruss: false,
+        hasFluorescentTube: false,
+        isDeepTerrace: false,
+        isBookFloor: false,
+        isCatalogCabinet: false,
+        hasIronRailing: false,
+        zoneId: zone,
+        seamIntensity: seam,
+      };
+    }
+
+    // =========================================================================
+    // ZONE 7: CATHEDRAL ATRIUM — STEPPED PILLARS, IRON RAILINGS & PLAQUES (Photo 7!)
+    // =========================================================================
+    if (zone === 'cathedral_atrium') {
+      const localX = ((gx % 12) + 12) % 12;
+      const localZ = ((gz % 12) + 12) % 12;
+
+      // Towering side cathedral walls framing the atrium
+      if (localX === 0 || localX === 11) {
+        return {
+          occupied: true,
+          topY: UPPER_VOID_TOP_Y,
+          orientation: 'Z',
+          widePlatform: true,
+          pierceCeiling: true,
+          ceilingBottomY: null,
+          slideBeamBottomY: null,
+          hasOpenLatticeTruss: false,
+          hasFluorescentTube: false,
+          isDeepTerrace: false,
+          isBookFloor: false,
+          isCatalogCabinet: false,
+          hasIronRailing: false,
+          zoneId: zone,
+          seamIntensity: seam,
+        };
+      }
+
+      // Narrow weathered stone wall-gallery ledges (localX === 1 or 10) with dark wrought-iron railings!
+      if ((localX === 1 || localX === 10) && localZ % 9 !== 0) {
+        return {
+          occupied: true,
+          topY: baseY + 0.4,
+          orientation: 'Z',
+          widePlatform: false,
+          pierceCeiling: false,
+          ceilingBottomY: ceilBottomY,
+          slideBeamBottomY: null,
+          hasOpenLatticeTruss: false,
+          hasFluorescentTube: false,
+          isDeepTerrace: true,
+          isBookFloor: false,
+          isCatalogCabinet: false,
+          hasIronRailing: true,
+          zoneId: zone,
+          seamIntensity: seam,
+        };
+      }
+
+      // Iconic central rhythmic stepped bookcase pillars ascending through the atrium (exact centerpiece of Photo 7!)
+      if (localX === 5 || localX === 6) {
+        const stairWave = Math.sin(gz * 0.22) * 2.2;
+        return {
+          occupied: Math.abs(gz) % 3 !== 0, // 1.9m rhythmic pillar gaps!
+          topY: baseY + stairWave + (localX === 6 ? 0.48 : 0.0),
+          orientation: 'Z',
+          widePlatform: false,
+          pierceCeiling: false,
+          ceilingBottomY: ceilBottomY,
+          slideBeamBottomY: null,
+          hasOpenLatticeTruss: false,
+          hasFluorescentTube: false,
+          isDeepTerrace: false,
+          isBookFloor: false,
+          isCatalogCabinet: false,
+          hasIronRailing: false,
+          zoneId: zone,
+          seamIntensity: seam,
+        };
+      }
+
+      return {
+        occupied: false,
+        topY: baseY,
+        orientation: 'Z',
+        widePlatform: false,
+        pierceCeiling: false,
+        ceilingBottomY: ceilBottomY,
+        slideBeamBottomY: null,
+        hasOpenLatticeTruss: false,
+        hasFluorescentTube: false,
+        isDeepTerrace: false,
+        isBookFloor: false,
+        isCatalogCabinet: false,
+        hasIronRailing: false,
+        zoneId: zone,
+        seamIntensity: seam,
+      };
+    }
+
+    // =========================================================================
+    // ZONE 8: TILTED SUBSIDENCE — MIRROR'S EDGE WALLRUN CHASMS & SLIDE BEAMS!
+    // =========================================================================
+    if (zone === 'tilted_subsidence') {
+      const laneX = ((gx % 8) + 8) % 8;
+      // Sheer 18m wallrun walls at laneX === 0 and laneX === 4 flanking 2.85m..3.8m chasms!
+      if ((laneX === 0 || laneX === 4) && Math.abs(gz) % 10 < 8) {
+        return {
+          occupied: true,
+          topY: baseY + 14.5,
+          orientation: 'Z',
+          widePlatform: false,
+          pierceCeiling: detailHash > 0.65,
+          ceilingBottomY: ceilBottomY,
+          slideBeamBottomY: null,
+          hasOpenLatticeTruss: false,
+          hasFluorescentTube: false,
+          isDeepTerrace: false,
+          isBookFloor: false,
+          isCatalogCabinet: false,
+          hasIronRailing: false,
+          zoneId: zone,
+          seamIntensity: seam,
+        };
+      }
+
+      // Alternating launch/landing platforms along the wallrun lanes!
+      const isPad = (laneX === 1 || laneX === 3 || laneX === 6) && Math.abs(gz % 7) <= 2;
+      const hasSlide = isPad && Math.abs(gz % 7) === 1 && detailHash > 0.45;
+      return {
+        occupied: isPad,
+        topY: baseY + (laneX === 6 ? 0.6 : 0.0),
+        orientation: 'Z',
+        widePlatform: laneX === 6,
+        pierceCeiling: false,
+        ceilingBottomY: ceilBottomY,
+        slideBeamBottomY: hasSlide ? baseY + (laneX === 6 ? 0.6 : 0.0) + 1.08 : null,
+        hasOpenLatticeTruss: false,
+        hasFluorescentTube: false,
+        isDeepTerrace: false,
+        isBookFloor: false,
+        isCatalogCabinet: false,
+        hasIronRailing: false,
+        zoneId: zone,
+        seamIntensity: seam,
+      };
+    }
+
+    // =========================================================================
+    // ZONE 9: CARD-CATALOG WELL ("Картотечный Колодец")
+    // =========================================================================
+    if (zone === 'catalog_well') {
+      const wellX = ((gx % 9) + 9) % 9;
+      const wellZ = ((gz % 9) + 9) % 9;
+      // Towering square archival catalog funnel walls with open corner gaps
+      if ((wellX === 0 || wellZ === 0) && !(wellX === 0 && wellZ === 4) && !(wellZ === 0 && wellX === 4)) {
+        return {
+          occupied: true,
+          topY: detailHash > 0.4 ? UPPER_VOID_TOP_Y : baseY + 11.0 + detailHash * 8.0,
+          orientation: wellX === 0 ? 'Z' : 'X',
+          widePlatform: false,
+          pierceCeiling: detailHash > 0.4,
+          ceilingBottomY: detailHash > 0.4 ? null : ceilBottomY,
+          slideBeamBottomY: null,
+          hasOpenLatticeTruss: false,
+          hasFluorescentTube,
+          isDeepTerrace: false,
+          isBookFloor: false,
+          isCatalogCabinet: true,
+          hasIronRailing: false,
+          zoneId: zone,
+          seamIntensity: seam,
+        };
+      }
+
+      // Staggered catalog island blocks inside the well
+      const occ = detailHash > 0.30;
+      return {
+        occupied: occ,
+        topY: baseY + Math.floor(detailHash * 4) * 0.55 - 0.6,
+        orientation: blockOrient,
+        widePlatform: detailHash > 0.72,
+        pierceCeiling: false,
+        ceilingBottomY: ceilBottomY,
+        slideBeamBottomY: null,
+        hasOpenLatticeTruss: false,
+        hasFluorescentTube,
+        isDeepTerrace: false,
+        isBookFloor: false,
+        isCatalogCabinet: true,
+        hasIronRailing: false,
+        zoneId: zone,
+        seamIntensity: seam,
+      };
+    }
+
+    // =========================================================================
+    // ZONES 2, 3, 4, 5 (Photos 4, 2, 3, 5)
+    // =========================================================================
     if (zone === 'enclosed_portals') {
-      // PHOTO 4: Dense claustrophobic well-walls piercing straight up to the ceiling, blocking distant horizon!
       const isPortalWallZ = Math.abs(gz) % 14 === 0;
       const isPortalWallX = Math.abs(gx) % 14 === 0;
       if (isPortalWallZ || isPortalWallX) {
@@ -769,17 +1046,18 @@ export class WorldGenerator {
           widePlatform: false,
           pierceCeiling: true,
           ceilingBottomY: null,
+          slideBeamBottomY: null,
           hasOpenLatticeTruss: false,
           hasFluorescentTube: false,
-          isBeaconPeak: false,
-          beaconAlwaysLit: false,
           isDeepTerrace: false,
+          isBookFloor: false,
+          isCatalogCabinet: false,
+          hasIronRailing: false,
           zoneId: zone,
           seamIntensity: seam,
         };
       }
 
-      // Stepped high shelves inside the courtyard wells (78% dense!)
       const occupied = detailHash > 0.22;
       const wallStep = detailHash > 0.68 ? 3.2 + (detailHash - 0.68) * 18.0 : (detailHash - 0.35) * 1.4;
       return {
@@ -789,18 +1067,19 @@ export class WorldGenerator {
         widePlatform: detailHash > 0.54 && detailHash <= 0.68,
         pierceCeiling: detailHash > 0.93,
         ceilingBottomY: ceilBottomY,
+        slideBeamBottomY: null,
         hasOpenLatticeTruss: false,
         hasFluorescentTube: false,
-        isBeaconPeak: false,
-        beaconAlwaysLit: false,
         isDeepTerrace: false,
+        isBookFloor: false,
+        isCatalogCabinet: false,
+        hasIronRailing: false,
         zoneId: zone,
         seamIntensity: seam,
       };
     }
 
     if (zone === 'lattice_canopy') {
-      // PHOTO 2: Long parallel Z-avenues, double-wide book-lined decks, and monolithic vertical walls slicing through the lattice!
       const isTowerBlade = Math.abs(gx) % 9 === 4 && Math.abs(gz) % 11 < 8;
       if (isTowerBlade) {
         return {
@@ -810,17 +1089,18 @@ export class WorldGenerator {
           widePlatform: false,
           pierceCeiling: true,
           ceilingBottomY: null,
+          slideBeamBottomY: null,
           hasOpenLatticeTruss: true,
           hasFluorescentTube: false,
-          isBeaconPeak: false,
-          beaconAlwaysLit: false,
           isDeepTerrace: false,
+          isBookFloor: false,
+          isCatalogCabinet: false,
+          hasIronRailing: false,
           zoneId: zone,
           seamIntensity: seam,
         };
       }
 
-      // Long continuous Z-running shelves (82% occupied -> long straight corridors with 1m slot chasms!)
       const breakCut = Math.abs(gz) % 13 === 0 && detailHash < 0.65;
       return {
         occupied: !breakCut && detailHash > 0.14,
@@ -829,23 +1109,23 @@ export class WorldGenerator {
         widePlatform: Math.abs(gx) % 5 === 2 && !breakCut,
         pierceCeiling: false,
         ceilingBottomY: ceilBottomY,
+        slideBeamBottomY: null,
         hasOpenLatticeTruss: true,
         hasFluorescentTube: false,
-        isBeaconPeak: false,
-        beaconAlwaysLit: false,
         isDeepTerrace: false,
+        isBookFloor: false,
+        isCatalogCabinet: false,
+        hasIronRailing: false,
         zoneId: zone,
         seamIntensity: seam,
       };
     }
 
     if (zone === 'vertigo_canyon') {
-      // PHOTO 3: Colossal 30m+ narrow canyon walls on either side of deep winding gorges!
       const canyonWave = Math.sin(gz * 0.09 + (this.seed % 17)) * 3.5;
       const localCanyonDist = Math.abs(((gx - canyonWave + 4000) % 10) - 5);
 
       if (localCanyonDist >= 3.1) {
-        // Towering skyscraper canyon wall blocking distant sightlines!
         const wallH = baseY + 14.0 + detailHash * 16.0;
         const pierces = detailHash > 0.45;
         return {
@@ -855,17 +1135,18 @@ export class WorldGenerator {
           widePlatform: true,
           pierceCeiling: pierces,
           ceilingBottomY: pierces ? null : ceilBottomY,
+          slideBeamBottomY: null,
           hasOpenLatticeTruss: false,
           hasFluorescentTube: false,
-          isBeaconPeak: false,
-          beaconAlwaysLit: false,
           isDeepTerrace: false,
+          isBookFloor: false,
+          isCatalogCabinet: false,
+          hasIronRailing: false,
           zoneId: zone,
           seamIntensity: seam,
         };
       }
 
-      // Inside the narrow gorge: long continuous stepping ribbons over pitch-black abyss!
       const isRibbon = Math.abs(localCanyonDist - 1.1) < 0.75;
       return {
         occupied: isRibbon && detailHash > 0.10,
@@ -874,18 +1155,19 @@ export class WorldGenerator {
         widePlatform: false,
         pierceCeiling: false,
         ceilingBottomY: ceilBottomY,
+        slideBeamBottomY: null,
         hasOpenLatticeTruss: false,
         hasFluorescentTube: false,
-        isBeaconPeak: false,
-        beaconAlwaysLit: false,
         isDeepTerrace: false,
+        isBookFloor: false,
+        isCatalogCabinet: false,
+        hasIronRailing: false,
         zoneId: zone,
         seamIntensity: seam,
       };
     }
 
-    // PHOTO 5 ('fluorescent_void') & default:
-    // Dense labyrinth of U-turns, cross-corridors, double-wide platforms, & scattered tall monolith towers!
+    // Zone 5 ('fluorescent_void')
     const mazeCell = ((Math.abs(gx * 3 + gz * 5) % 7) !== 0) && detailHash > 0.20;
     const isTallDarkTower = detailHash > 0.89;
     return {
@@ -895,23 +1177,18 @@ export class WorldGenerator {
       widePlatform: !isTallDarkTower && detailHash > 0.56 && detailHash < 0.78,
       pierceCeiling: detailHash > 0.965,
       ceilingBottomY: ceilBottomY,
+      slideBeamBottomY: null,
       hasOpenLatticeTruss: false,
       hasFluorescentTube,
-      isBeaconPeak: false,
-      beaconAlwaysLit: false,
       isDeepTerrace: false,
+      isBookFloor: false,
+      isCatalogCabinet: false,
+      hasIronRailing: false,
       zoneId: zone,
       seamIntensity: seam,
     };
   }
 
-  /**
-   * Computes non-flat 3D hanging ceiling elevation for each cell:
-   *  - Undulating stepped coffers in Zone I & II
-   *  - Open sky shafts in Zone III (crossed by multi-tier lattice trusses)
-   *  - High staggered canyon overhangs in Zone IV
-   *  - Low oppressive inverted bookcase blocks (+6.2m..+13.5m) in Zone V (Photo 5!)
-   */
   private computeVariableCeilingY(
     gx: number,
     gz: number,
@@ -920,42 +1197,43 @@ export class WorldGenerator {
   ): number | null {
     const macroNoise = fbm2D(gx * 0.08, gz * 0.08, this.seed + 7717, 3);
     const cellStep = hash2i(Math.floor(gx / 2), Math.floor(gz / 2), this.seed + 7753);
-
-    // Reality seam glitch: jagged ceiling height steps right where two zones stitch together!
     const seamJagged = seamIntensity > 0.3 ? (cellStep - 0.5) * 5.2 * seamIntensity : 0;
 
     if (zone === 'lattice_canopy') {
-      // Photo 2: Mostly open to the pale white sky above multi-tier lattice beams, with occasional hanging shelf ribs
       if (cellStep < 0.72) return null;
       return 12.5 + cellStep * 5.5 + seamJagged;
     }
-
     if (zone === 'fluorescent_void') {
-      // Photo 5: Pitch-black void at top with staggered hanging 3D bookcase islands & corridors!
-      if (macroNoise < 0.28) return null; // Open gap into pitch-black upper void!
+      if (macroNoise < 0.28) return null;
       return clamp(6.4 + macroNoise * 5.8 + (cellStep - 0.5) * 2.6 + seamJagged, 5.6, 15.0);
     }
-
+    if (zone === 'pale_birch_vault') {
+      // Photo 8: Crisp high orthogonal coffered book ceiling (~11.5m..14.5m) with occasional stepped bays
+      return 11.4 + Math.floor(macroNoise * 3) * 1.05 + seamJagged;
+    }
+    if (zone === 'cathedral_atrium') {
+      // Photo 7: Soaring vaulted book-and-timber ceiling (+18m..+28m) with light-slit openings
+      if (Math.abs(gx % 12) === 6 && macroNoise > 0.55) return null;
+      return 18.0 + macroNoise * 9.5 + seamJagged;
+    }
+    if (zone === 'tilted_subsidence') {
+      return 9.2 + macroNoise * 6.5 + (gx % 5) * 0.55 + seamJagged;
+    }
+    if (zone === 'catalog_well') {
+      if (macroNoise < 0.22) return null;
+      return 8.5 + macroNoise * 7.5 + seamJagged;
+    }
     if (zone === 'vertigo_canyon') {
-      // Photo 3: High staggered overhangs & light-slits far overhead
       if (macroNoise > 0.62) return null;
       return 14.5 + macroNoise * 12.0 + cellStep * 3.5 + seamJagged;
     }
-
     if (zone === 'enclosed_portals') {
-      // Photo 4: Stepped dark wooden ceiling bays with occasional misty light wells
       if (macroNoise > 0.82 && cellStep > 0.7) return null;
       return 8.6 + macroNoise * 5.2 + Math.floor(cellStep * 3) * 0.95 + seamJagged;
     }
-
-    // Zone I: Non-flat stepped coffered ceiling around +9.8m..+13.2m
     return 9.8 + macroNoise * 2.6 + Math.floor(cellStep * 3) * 0.55;
   }
 
-  /**
-   * Generates long continuous walkable bookcase avenues (25m..55m) meeting at wide + / T crossroads,
-   * punctuated by deliberate parkour chasm breaks (~50% walking exploration / ~50% rhythmic jumping)!
-   */
   private evaluateWalkableRidgeNetwork(
     gx: number,
     gz: number
@@ -963,12 +1241,10 @@ export class WorldGenerator {
     onRidge: boolean;
     axis: 'X' | 'Z';
     isWideHub: boolean;
-    isHubCenter: boolean;
     isIntentionalJumpGap: boolean;
   } {
     const forwardSteps = -gz;
 
-    // Z-Avenues spaced every 14 cells (~26.6m), gently curving
     const zBand = Math.round(gx / 14);
     const zWave =
       Math.sin(gz * 0.055 + zBand * 1.7 + (this.seed % 13)) * 1.9 +
@@ -980,7 +1256,6 @@ export class WorldGenerator {
 
     const distZAxis = Math.abs(gx - targetGx);
 
-    // X-Cross-Avenues spaced every 15 cells (~28.5m)
     const xBand = Math.round((gz + 18) / 15);
     const xWave =
       Math.sin(gx * 0.052 + xBand * 2.1) * 1.8 +
@@ -989,49 +1264,36 @@ export class WorldGenerator {
 
     const distXAxis = Math.abs(gz - targetGz);
 
-    const onZAvenue = distZAxis <= 0.82;
-    const onXAvenue = distXAxis <= 0.82;
-
-    // Wide 3x3 / 2x3 Merged Bookcase Platform Hubs right where X and Z avenues intersect!
     if (distZAxis <= 1.45 && distXAxis <= 1.45) {
       return {
         onRidge: true,
         axis: 'Z',
         isWideHub: true,
-        isHubCenter: distZAxis < 0.55 && distXAxis < 0.55,
         isIntentionalJumpGap: false,
       };
     }
 
-    // Periodic double-wide (2-shelf merged) rest decks along avenues!
     const wideAlongZ = distZAxis <= 1.35 && Math.abs(gz % 11) <= 2;
     const wideAlongX = distXAxis <= 1.35 && Math.abs(gx % 11) <= 2;
 
-    if (onZAvenue || wideAlongZ) {
-      // Deliberate 1-cell jump gap only every ~9..11 cells (~18-20m of continuous walking between jumps!)
+    if (distZAxis <= 0.82 || wideAlongZ) {
       const h = hash2i(zBand, gz, this.seed + 557);
-      const jumpGap =
-        !wideAlongZ &&
-        forwardSteps > 22 &&
-        Math.abs(gz) % 9 === 4 &&
-        h < 0.62;
+      const jumpGap = !wideAlongZ && forwardSteps > 22 && Math.abs(gz) % 9 === 4 && h < 0.62;
       return {
         onRidge: true,
         axis: 'Z',
         isWideHub: wideAlongZ,
-        isHubCenter: false,
         isIntentionalJumpGap: jumpGap,
       };
     }
 
-    if (onXAvenue || wideAlongX) {
+    if (distXAxis <= 0.82 || wideAlongX) {
       const h = hash2i(gx, xBand, this.seed + 571);
       const jumpGap = !wideAlongX && Math.abs(gx) % 9 === 4 && h < 0.62;
       return {
         onRidge: true,
         axis: 'X',
         isWideHub: wideAlongX,
-        isHubCenter: false,
         isIntentionalJumpGap: jumpGap,
       };
     }
@@ -1040,7 +1302,6 @@ export class WorldGenerator {
       onRidge: false,
       axis: 'Z',
       isWideHub: false,
-      isHubCenter: false,
       isIntentionalJumpGap: false,
     };
   }
@@ -1053,14 +1314,16 @@ export class WorldGenerator {
     return clamp(deepDrop + wave, -22.0, 2.5);
   }
 
-  /**
-   * Main per-frame world streaming + liminal anomalies & behind-the-back reality shifts!
-   */
-  public update(playerPos: THREE.Vector3, camForward: THREE.Vector3, camRight: THREE.Vector3, dt: number, time: number): void {
+  public update(
+    playerPos: THREE.Vector3,
+    camForward: THREE.Vector3,
+    camRight: THREE.Vector3,
+    dt: number,
+    time: number
+  ): void {
     const centerCx = Math.floor(playerPos.x / CHUNK_SIZE);
     const centerCz = Math.floor((playerPos.z - FIRST_ROW_Z) / CHUNK_SIZE);
 
-    // 1. Stream Near Detailed Chunks
     const neededNear = new Set<string>();
     const missingCoords: Array<{ cx: number; cz: number; d2: number }> = [];
 
@@ -1092,7 +1355,6 @@ export class WorldGenerator {
       this.nearChunks.set(chunk.key, chunk);
     }
 
-    // 2. Stream Far Horizon SuperChunks
     const superCx = Math.floor(playerPos.x / SUPER_SIZE);
     const superCz = Math.floor((playerPos.z - FIRST_ROW_Z) / SUPER_SIZE);
     const neededSuper = new Set<string>();
@@ -1134,8 +1396,7 @@ export class WorldGenerator {
       this.farSuperChunks.set(key, this.buildFarSuperChunk(scx, scz));
     }
 
-    // 3. Update Dynamic Lights, Flickering Plafonds, Whispering Shelves & Behind-Your-Back Reality Shifts!
-    this.updateLightsAndAnomalies(playerPos, camForward, camRight, dt, time);
+    this.updateLightsShiftsAndShadows(playerPos, camForward, camRight, dt, time);
   }
 
   public preloadAround(pos: THREE.Vector3): void {
@@ -1148,8 +1409,9 @@ export class WorldGenerator {
 
   public resetWithNewSeed(newSeed: number): void {
     this.seed = newSeed;
-    this.kindledBeaconIds.clear();
     this.setCeilingBreakthroughHole(false);
+    this.shadowActive = false;
+    this.shadowGroup.visible = false;
 
     for (const chunk of this.nearChunks.values()) {
       this.removeNearChunk(chunk);
@@ -1169,9 +1431,9 @@ export class WorldGenerator {
     const key = `${cx},${cz}`;
     const group = new THREE.Group();
     const colliders: AABBCollider[] = [];
-    const beacons: InteractiveBeacon[] = [];
     const flickers: FlickeringFixture[] = [];
-    const mutables: MutableRealityProp[] = [];
+    const mutables: MutableWallShift[] = [];
+    const plaques: SwayingPlaque[] = [];
     const whispers: WhisperNode[] = [];
 
     const startGx = cx * CHUNK_CELLS;
@@ -1194,16 +1456,28 @@ export class WorldGenerator {
 
     const segments: LowerSegment[] = [];
     const ceilingBlocks: CeilingBlock[] = [];
-    const marbleCells: Array<{ wx: number; wz: number; topY: number }> = [];
+    const slideBeams: Array<{ wx: number; wz: number; bottomY: number; axis: 'X' | 'Z' }> = [];
+    const marbleCells: Array<{ wx: number; wz: number; topY: number; hasRailing: boolean }> = [];
+    const bookFloorCells: Array<{ wx: number; wz: number; topY: number }> = [];
     let hasAnyLatticeTruss = false;
+    let hasAtriumZone = false;
 
-    // 1. Extract & Merge Lower Walkable / Towering Bookcase Segments
     for (let lz = 0; lz < CHUNK_CELLS; lz++) {
       for (let lx = 0; lx < CHUNK_CELLS; lx++) {
         const c = grid[lz][lx];
         if (c.hasOpenLatticeTruss) hasAnyLatticeTruss = true;
+        if (c.zoneId === 'cathedral_atrium') hasAtriumZone = true;
 
-        // Merge 3D Hanging Ceiling Blocks along X (up to 3 cells) when bottom heights match!
+        const gx = startGx + lx;
+        const gz = startGz + lz;
+        const wx = gx * GRID_PITCH;
+        const wz = FIRST_ROW_Z + gz * GRID_PITCH;
+
+        if (c.slideBeamBottomY !== null) {
+          slideBeams.push({ wx, wz, bottomY: c.slideBeamBottomY, axis: c.orientation });
+        }
+
+        // Hanging 3D Ceiling Blocks
         if (!ceilConsumed[lz][lx] && c.ceilingBottomY !== null) {
           let cRun = 1;
           while (lx + cRun < CHUNK_CELLS && cRun < 3) {
@@ -1222,14 +1496,10 @@ export class WorldGenerator {
             }
           }
           ceilConsumed[lz][lx] = true;
-          const gx0 = startGx + lx;
-          const gz0 = startGz + lz;
-          const wx0 = gx0 * GRID_PITCH + ((cRun - 1) * GRID_PITCH) * 0.5;
-          const wz0 = FIRST_ROW_Z + gz0 * GRID_PITCH;
+          const wx0 = wx + ((cRun - 1) * GRID_PITCH) * 0.5;
           ceilingBlocks.push({
             cx: wx0,
-            cz: wz0,
-            // Slight 0.25m gaps between some ceiling modules in Zone V, flush in others!
+            cz: wz,
             sx:
               c.zoneId === 'fluorescent_void'
                 ? (cRun - 1) * GRID_PITCH + SHELF_WIDTH * 1.15
@@ -1237,40 +1507,24 @@ export class WorldGenerator {
             sz: c.zoneId === 'fluorescent_void' ? GRID_PITCH * 0.92 : GRID_PITCH + 0.04,
             bottomY: c.ceilingBottomY,
             hasFluorescent: c.hasFluorescentTube,
-            orientation: gx0 % 2 === 0 ? 'Z' : 'X',
+            orientation: gx % 2 === 0 ? 'Z' : 'X',
           });
         }
 
         if (consumed[lz][lx] || !c.occupied) continue;
 
-        const gx = startGx + lx;
-        const gz = startGz + lz;
-        const wx = gx * GRID_PITCH;
-        const wz = FIRST_ROW_Z + gz * GRID_PITCH;
-
-        if (c.isBeaconPeak) {
-          const bId = `beacon_${gx}_${gz}`;
-          const isLit = c.beaconAlwaysLit || this.kindledBeaconIds.has(bId);
-          const fragIdx = Math.floor(hash2i(gx, gz, this.seed + 881) * DREAM_FRAGMENTS.length);
-          beacons.push(
-            this.createBeaconObject(
-              bId,
-              new THREE.Vector3(wx, c.topY, wz),
-              isLit,
-              fragIdx,
-              group,
-              c.beaconAlwaysLit
-            )
-          );
-        }
-
         if (c.isDeepTerrace) {
           consumed[lz][lx] = true;
-          marbleCells.push({ wx, wz, topY: c.topY });
+          marbleCells.push({ wx, wz, topY: c.topY, hasRailing: c.hasIronRailing });
           continue;
         }
 
-        // Cross-width: 0.90m for standard 1.00m-gap shelves, or 1.92m when fused into a wide 2x/3x platform!
+        if (c.isBookFloor) {
+          consumed[lz][lx] = true;
+          bookFloorCells.push({ wx, wz, topY: c.topY });
+          continue;
+        }
+
         const crossWidth = c.widePlatform ? GRID_PITCH + 0.03 : SHELF_WIDTH;
         let runLen = 1;
 
@@ -1281,27 +1535,13 @@ export class WorldGenerator {
               !consumed[lz][lx + runLen] &&
               next.occupied &&
               !next.isDeepTerrace &&
+              !next.isBookFloor &&
               next.orientation === 'X' &&
               next.widePlatform === c.widePlatform &&
               next.pierceCeiling === c.pierceCeiling &&
+              next.isCatalogCabinet === c.isCatalogCabinet &&
               Math.abs(next.topY - c.topY) < 0.09
             ) {
-              if (next.isBeaconPeak) {
-                const bgx = gx + runLen;
-                const bId = `beacon_${bgx}_${gz}`;
-                const isLit = next.beaconAlwaysLit || this.kindledBeaconIds.has(bId);
-                const fragIdx = Math.floor(hash2i(bgx, gz, this.seed + 881) * DREAM_FRAGMENTS.length);
-                beacons.push(
-                  this.createBeaconObject(
-                    bId,
-                    new THREE.Vector3(bgx * GRID_PITCH, next.topY, wz),
-                    isLit,
-                    fragIdx,
-                    group,
-                    next.beaconAlwaysLit
-                  )
-                );
-              }
               consumed[lz][lx + runLen] = true;
               runLen++;
             } else {
@@ -1309,11 +1549,16 @@ export class WorldGenerator {
             }
           }
           consumed[lz][lx] = true;
-          // Continuous avenues fuse along their length when neighbor cell is also occupied!
           const nextCellAlong = this.evaluateGridCell(gx + runLen, gz);
           const prevCellAlong = this.evaluateGridCell(gx - 1, gz);
-          const padStart = prevCellAlong.occupied && Math.abs(prevCellAlong.topY - c.topY) < 0.32 ? CHASM_GAP * 0.51 : 0;
-          const padEnd = nextCellAlong.occupied && Math.abs(nextCellAlong.topY - c.topY) < 0.32 ? CHASM_GAP * 0.51 : 0;
+          const padStart =
+            prevCellAlong.occupied && Math.abs(prevCellAlong.topY - c.topY) < 0.32
+              ? CHASM_GAP * 0.51
+              : 0;
+          const padEnd =
+            nextCellAlong.occupied && Math.abs(nextCellAlong.topY - c.topY) < 0.32
+              ? CHASM_GAP * 0.51
+              : 0;
 
           const baseSpan = (runLen - 1) * GRID_PITCH + SHELF_WIDTH;
           const totalLen = baseSpan + padStart + padEnd;
@@ -1328,6 +1573,9 @@ export class WorldGenerator {
             pierceCeiling: c.pierceCeiling,
             orientation: 'X',
             seamIntensity: c.seamIntensity,
+            zoneId: c.zoneId,
+            isCatalog: c.isCatalogCabinet,
+            hasIronRailing: c.hasIronRailing,
           });
         } else {
           while (lz + runLen < CHUNK_CELLS && runLen < 6) {
@@ -1336,27 +1584,13 @@ export class WorldGenerator {
               !consumed[lz + runLen][lx] &&
               next.occupied &&
               !next.isDeepTerrace &&
+              !next.isBookFloor &&
               next.orientation === 'Z' &&
               next.widePlatform === c.widePlatform &&
               next.pierceCeiling === c.pierceCeiling &&
+              next.isCatalogCabinet === c.isCatalogCabinet &&
               Math.abs(next.topY - c.topY) < 0.09
             ) {
-              if (next.isBeaconPeak) {
-                const bgz = gz + runLen;
-                const bId = `beacon_${gx}_${bgz}`;
-                const isLit = next.beaconAlwaysLit || this.kindledBeaconIds.has(bId);
-                const fragIdx = Math.floor(hash2i(gx, bgz, this.seed + 881) * DREAM_FRAGMENTS.length);
-                beacons.push(
-                  this.createBeaconObject(
-                    bId,
-                    new THREE.Vector3(wx, next.topY, FIRST_ROW_Z + bgz * GRID_PITCH),
-                    isLit,
-                    fragIdx,
-                    group,
-                    next.beaconAlwaysLit
-                  )
-                );
-              }
               consumed[lz + runLen][lx] = true;
               runLen++;
             } else {
@@ -1366,8 +1600,14 @@ export class WorldGenerator {
           consumed[lz][lx] = true;
           const nextCellAlong = this.evaluateGridCell(gx, gz + runLen);
           const prevCellAlong = this.evaluateGridCell(gx, gz - 1);
-          const padStart = prevCellAlong.occupied && Math.abs(prevCellAlong.topY - c.topY) < 0.32 ? CHASM_GAP * 0.51 : 0;
-          const padEnd = nextCellAlong.occupied && Math.abs(nextCellAlong.topY - c.topY) < 0.32 ? CHASM_GAP * 0.51 : 0;
+          const padStart =
+            prevCellAlong.occupied && Math.abs(prevCellAlong.topY - c.topY) < 0.32
+              ? CHASM_GAP * 0.51
+              : 0;
+          const padEnd =
+            nextCellAlong.occupied && Math.abs(nextCellAlong.topY - c.topY) < 0.32
+              ? CHASM_GAP * 0.51
+              : 0;
 
           const baseSpan = (runLen - 1) * GRID_PITCH + SHELF_WIDTH;
           const totalLen = baseSpan + padStart + padEnd;
@@ -1382,6 +1622,9 @@ export class WorldGenerator {
             pierceCeiling: c.pierceCeiling,
             orientation: 'Z',
             seamIntensity: c.seamIntensity,
+            zoneId: c.zoneId,
+            isCatalog: c.isCatalogCabinet,
+            hasIronRailing: c.hasIronRailing,
           });
         }
       }
@@ -1389,51 +1632,84 @@ export class WorldGenerator {
 
     const dummy = new THREE.Object3D();
 
-    // 2. Build Lower & Ceiling-Piercing Bookcases + Liminal Glitch-Shifted Sections + Dense Book-Curb Stacks!
+    // 2. Build Bookcase & Card-Catalog Segments + Protruding Drawers + Railings + Mutable Behind-Back Walls!
     if (segments.length > 0) {
-      const bodyMesh = new THREE.InstancedMesh(
-        this.topAlignedBoxGeo,
-        this.bookcaseMat,
-        segments.length
-      );
+      const stdSegs = segments.filter((s) => !s.isCatalog);
+      const catSegs = segments.filter((s) => s.isCatalog);
       const walkableSegs = segments.filter((s) => !s.pierceCeiling);
-      const crownMesh =
-        walkableSegs.length > 0
-          ? new THREE.InstancedMesh(this.topAlignedBoxGeo, this.woodMat, walkableSegs.length)
-          : null;
+
+      const addBodyInstances = (list: LowerSegment[], mat: THREE.Material) => {
+        if (list.length === 0) return;
+        const m = new THREE.InstancedMesh(this.topAlignedBoxGeo, mat, list.length);
+        list.forEach((seg, idx) => {
+          const bodyTop = seg.pierceCeiling ? UPPER_VOID_TOP_Y : seg.topY - 0.13;
+          const bodyH = seg.pierceCeiling
+            ? ABYSS_SHELF_HEIGHT + UPPER_VOID_TOP_Y
+            : ABYSS_SHELF_HEIGHT;
+          dummy.position.set(seg.cx, bodyTop, seg.cz);
+          // Subtle visual tilt ONLY on tall non-walkable walls in 'tilted_subsidence'!
+          const tiltZ =
+            seg.zoneId === 'tilted_subsidence' && seg.pierceCeiling
+              ? ((Math.round(seg.cx) % 3) - 1) * 0.065
+              : 0;
+          dummy.rotation.set(0, 0, tiltZ);
+          dummy.scale.set(
+            Math.max(0.4, seg.sx - 0.06),
+            bodyH,
+            Math.max(0.4, seg.sz - 0.06)
+          );
+          dummy.updateMatrix();
+          m.setMatrixAt(idx, dummy.matrix);
+        });
+        dummy.rotation.set(0, 0, 0);
+        m.instanceMatrix.needsUpdate = true;
+        m.frustumCulled = false;
+        group.add(m);
+      };
+
+      addBodyInstances(stdSegs, this.bookcaseMat);
+      addBodyInstances(catSegs, this.catalogMat);
+
+      if (walkableSegs.length > 0) {
+        const crownMesh = new THREE.InstancedMesh(
+          this.topAlignedBoxGeo,
+          this.woodMat,
+          walkableSegs.length
+        );
+        walkableSegs.forEach((seg, idx) => {
+          dummy.position.set(seg.cx, seg.topY, seg.cz);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(seg.sx, 0.16, seg.sz);
+          dummy.updateMatrix();
+          crownMesh.setMatrixAt(idx, dummy.matrix);
+        });
+        crownMesh.instanceMatrix.needsUpdate = true;
+        crownMesh.frustumCulled = false;
+        group.add(crownMesh);
+      }
+
       const pilasterMesh = new THREE.InstancedMesh(
         this.topAlignedBoxGeo,
         this.woodMat,
         segments.length * 2
       );
-
-      // Liminal Oddity #1: Shifted / Canted Glitch-Sections jutting out of shelves (especially along Zone Seams!)
-      const glitchBlocks: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; rotY: number; rotZ: number }> = [];
-
-      let crownIdx = 0;
       let pilIdx = 0;
 
-      segments.forEach((seg, idx) => {
-        const bodyTop = seg.pierceCeiling ? UPPER_VOID_TOP_Y : seg.topY - 0.13;
-        const bodyH = seg.pierceCeiling ? ABYSS_SHELF_HEIGHT + UPPER_VOID_TOP_Y : ABYSS_SHELF_HEIGHT;
+      const glitchBlocks: Array<{
+        x: number;
+        y: number;
+        z: number;
+        sx: number;
+        sy: number;
+        sz: number;
+        rotY: number;
+        rotZ: number;
+      }> = [];
 
-        dummy.position.set(seg.cx, bodyTop, seg.cz);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(
-          Math.max(0.4, seg.sx - 0.06),
-          bodyH,
-          Math.max(0.4, seg.sz - 0.06)
-        );
-        dummy.updateMatrix();
-        bodyMesh.setMatrixAt(idx, dummy.matrix);
+      const protrudingDrawers: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }> = [];
+      const ironRailingBars: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }> = [];
 
-        if (!seg.pierceCeiling && crownMesh) {
-          dummy.position.set(seg.cx, seg.topY, seg.cz);
-          dummy.scale.set(seg.sx, 0.16, seg.sz);
-          dummy.updateMatrix();
-          crownMesh.setMatrixAt(crownIdx++, dummy.matrix);
-        }
-
+      segments.forEach((seg) => {
         const pilH = seg.pierceCeiling ? 56.0 : 32.0;
         const pilTop = seg.pierceCeiling ? 28.0 : seg.topY - 0.02;
         if (seg.orientation === 'X') {
@@ -1442,7 +1718,6 @@ export class WorldGenerator {
           dummy.scale.set(0.11, pilH, seg.sz - 0.02);
           dummy.updateMatrix();
           pilasterMesh.setMatrixAt(pilIdx++, dummy.matrix);
-
           dummy.position.set(seg.cx + endOffset, pilTop, seg.cz);
           dummy.updateMatrix();
           pilasterMesh.setMatrixAt(pilIdx++, dummy.matrix);
@@ -1452,18 +1727,78 @@ export class WorldGenerator {
           dummy.scale.set(seg.sx - 0.02, pilH, 0.11);
           dummy.updateMatrix();
           pilasterMesh.setMatrixAt(pilIdx++, dummy.matrix);
-
           dummy.position.set(seg.cx, pilTop, seg.cz + endOffset);
           dummy.updateMatrix();
           pilasterMesh.setMatrixAt(pilIdx++, dummy.matrix);
         }
 
-        // Spawn Shifted / Displaced Shelf Anomaly ("сдвинутые секции на полках / баги склейки")!
+        // Zone 7 Iron Railings along narrow gallery ridges (Photo 7!)
+        if (seg.hasIronRailing && !seg.pierceCeiling) {
+          const edgeOff = (seg.orientation === 'Z' ? seg.sx : seg.sz) * 0.5 - 0.04;
+          const len = seg.orientation === 'Z' ? seg.sz : seg.sx;
+          // Top handrail
+          ironRailingBars.push({
+            x: seg.cx + (seg.orientation === 'Z' ? edgeOff : 0),
+            y: seg.topY + 0.92,
+            z: seg.cz + (seg.orientation === 'X' ? edgeOff : 0),
+            sx: seg.orientation === 'X' ? len : 0.035,
+            sy: 0.035,
+            sz: seg.orientation === 'Z' ? len : 0.035,
+          });
+          // Vertical balusters
+          const posts = Math.max(2, Math.floor(len / 0.85));
+          for (let p = 0; p < posts; p++) {
+            const t = (p / Math.max(1, posts - 1) - 0.5) * (len - 0.12);
+            ironRailingBars.push({
+              x: seg.cx + (seg.orientation === 'Z' ? edgeOff : t),
+              y: seg.topY + 0.46,
+              z: seg.cz + (seg.orientation === 'X' ? edgeOff : t),
+              sx: 0.025,
+              sy: 0.92,
+              sz: 0.025,
+            });
+          }
+        }
+
+        // Zone 9 Protruding Climbable Index Drawers jutting out of tall catalog walls!
         const gHash = hash2i(Math.round(seg.cx * 7), Math.round(seg.cz * 7), this.seed + 3319);
+        if (seg.isCatalog && (seg.pierceCeiling || seg.topY > -2.0) && gHash < 0.48) {
+          const baseH = this.getLocalShelfReferenceY(seg.cx, seg.cz);
+          for (let step = 0; step < 3; step++) {
+            const dy = baseH + 0.75 + step * 1.15;
+            const outSign = step % 2 === 0 ? 1 : -1;
+            const jut = 0.56;
+            const dx = seg.orientation === 'Z' ? outSign * (seg.sx * 0.5 + jut * 0.45) : (step - 1) * 0.65;
+            const dz = seg.orientation === 'X' ? outSign * (seg.sz * 0.5 + jut * 0.45) : (step - 1) * 0.65;
+            protrudingDrawers.push({
+              x: seg.cx + dx,
+              y: dy,
+              z: seg.cz + dz,
+              sx: seg.orientation === 'Z' ? jut : 0.62,
+              sy: 0.24,
+              sz: seg.orientation === 'X' ? jut : 0.62,
+            });
+
+            const dCol: AABBCollider = {
+              minX: seg.cx + dx - 0.30,
+              maxX: seg.cx + dx + 0.30,
+              minY: dy - 0.24,
+              maxY: dy,
+              minZ: seg.cz + dz - 0.30,
+              maxZ: seg.cz + dz + 0.30,
+              surface: 'wood',
+              climbable: true,
+            };
+            colliders.push(dCol);
+            this.insertColliderIntoGrid(dCol);
+          }
+        }
+
+        // Shifted / Displaced Glitch Shelf Sections along Zone Seams!
         const glitchProb = seg.seamIntensity > 0.25 ? 0.34 : 0.055;
         if (gHash < glitchProb) {
-          const shiftOut = (gHash < glitchProb * 0.5 ? -1 : 1) * (0.28 + (gHash * 13 % 1) * 0.24);
-          const gy = seg.pierceCeiling ? 1.5 + (gHash * 29 % 9) : seg.topY - 1.1 - (gHash * 17 % 3.2);
+          const shiftOut = (gHash < glitchProb * 0.5 ? -1 : 1) * (0.30 + ((gHash * 13) % 1) * 0.26);
+          const gy = seg.pierceCeiling ? 1.5 + ((gHash * 29) % 9) : seg.topY - 1.1 - ((gHash * 17) % 3.2);
           glitchBlocks.push({
             x: seg.cx + (seg.orientation === 'Z' ? shiftOut : 0),
             y: gy,
@@ -1475,11 +1810,10 @@ export class WorldGenerator {
             rotZ: seg.seamIntensity > 0.3 ? (gHash - 0.15) * 0.14 : 0,
           });
 
-          // Rare shifted anomaly shelves harbor a localized Whispering Shelf acoustic anomaly!
-          if (whispers.length < 1 && gHash < glitchProb * 0.12) {
+          if (whispers.length < 1 && gHash < glitchProb * 0.22) {
             whispers.push({
               pos: new THREE.Vector3(seg.cx, seg.pierceCeiling ? 0 : seg.topY + 1.2, seg.cz),
-              cooldown: 8.0 + Math.random() * 14.0,
+              cooldown: 6.0 + Math.random() * 10.0,
             });
           }
         }
@@ -1498,27 +1832,12 @@ export class WorldGenerator {
         this.insertColliderIntoGrid(col);
       });
 
-      bodyMesh.instanceMatrix.needsUpdate = true;
-      bodyMesh.frustumCulled = false;
-      group.add(bodyMesh);
-
-      if (crownMesh) {
-        crownMesh.instanceMatrix.needsUpdate = true;
-        crownMesh.frustumCulled = false;
-        group.add(crownMesh);
-      }
-
       pilasterMesh.instanceMatrix.needsUpdate = true;
       pilasterMesh.frustumCulled = false;
       group.add(pilasterMesh);
 
-      // Render Shifted / Canted Glitch Shelf Sections
       if (glitchBlocks.length > 0) {
-        const gMesh = new THREE.InstancedMesh(
-          this.topAlignedBoxGeo,
-          this.bookcaseMat,
-          glitchBlocks.length
-        );
+        const gMesh = new THREE.InstancedMesh(this.topAlignedBoxGeo, this.bookcaseMat, glitchBlocks.length);
         glitchBlocks.forEach((gb, gi) => {
           dummy.position.set(gb.x, gb.y, gb.z);
           dummy.rotation.set(0, gb.rotY, gb.rotZ);
@@ -1532,11 +1851,70 @@ export class WorldGenerator {
         group.add(gMesh);
       }
 
-      // Rich 3D Book-Curb Rows & Stacks on Walkable Bookcase Tops (matching Photos 2, 3, 4 & 5!)
-      this.buildCrownBookDetailsAndMutables(walkableSegs, group, mutables);
+      if (protrudingDrawers.length > 0) {
+        const dMesh = new THREE.InstancedMesh(this.topAlignedBoxGeo, this.woodMat, protrudingDrawers.length);
+        protrudingDrawers.forEach((pd, i) => {
+          dummy.position.set(pd.x, pd.y, pd.z);
+          dummy.scale.set(pd.sx, pd.sy, pd.sz);
+          dummy.updateMatrix();
+          dMesh.setMatrixAt(i, dummy.matrix);
+        });
+        dMesh.instanceMatrix.needsUpdate = true;
+        dMesh.frustumCulled = false;
+        group.add(dMesh);
+      }
+
+      if (ironRailingBars.length > 0) {
+        const rMesh = new THREE.InstancedMesh(this.centerBoxGeo, this.ironMat, ironRailingBars.length);
+        ironRailingBars.forEach((rb, i) => {
+          dummy.position.set(rb.x, rb.y, rb.z);
+          dummy.scale.set(rb.sx, rb.sy, rb.sz);
+          dummy.updateMatrix();
+          rMesh.setMatrixAt(i, dummy.matrix);
+        });
+        rMesh.instanceMatrix.needsUpdate = true;
+        rMesh.frustumCulled = false;
+        group.add(rMesh);
+      }
+
+      // Proper Cloth & Paper 3D Books on Shelf Crowns + Dramatic Behind-Your-Back Sliding Wall Sections!
+      this.buildCrownBooksAndMutableWalls(walkableSegs, group, colliders, mutables);
     }
 
-    // 3. Build Variable-Height 3D Hanging Ceiling Bookcases & Fluorescent Light Tubes!
+    // 3. Build Low Sagging Bookcase Lintels (~1.08m clearance -> Sprint-Slide obstacles!)
+    if (slideBeams.length > 0) {
+      const sbMesh = new THREE.InstancedMesh(this.bottomAlignedBoxGeo, this.bookcaseMat, slideBeams.length);
+      slideBeams.forEach((sb, idx) => {
+        const sx = sb.axis === 'Z' ? GRID_PITCH * 1.45 : 0.92;
+        const sz = sb.axis === 'X' ? GRID_PITCH * 1.45 : 0.92;
+        const beamH = 2.6;
+        dummy.position.set(sb.wx, sb.bottomY, sb.wz);
+        dummy.rotation.set(0, 0, 0.035); // Subtle sagging cant!
+        dummy.scale.set(sx, beamH, sz);
+        dummy.updateMatrix();
+        sbMesh.setMatrixAt(idx, dummy.matrix);
+
+        // Overhead collider starting at walkY + 1.08m: blocks standing (1.72m) & crouching (1.18m) -> requires Slide (0.88m)!
+        const bCol: AABBCollider = {
+          minX: sb.wx - sx * 0.48,
+          maxX: sb.wx + sx * 0.48,
+          minY: sb.bottomY,
+          maxY: sb.bottomY + beamH,
+          minZ: sb.wz - sz * 0.48,
+          maxZ: sb.wz + sz * 0.48,
+          surface: 'wood',
+          climbable: false,
+        };
+        colliders.push(bCol);
+        this.insertColliderIntoGrid(bCol);
+      });
+      dummy.rotation.set(0, 0, 0);
+      sbMesh.instanceMatrix.needsUpdate = true;
+      sbMesh.frustumCulled = false;
+      group.add(sbMesh);
+    }
+
+    // 4. Build Variable-Height 3D Hanging Ceiling Bookcases & Fluorescent Light Tubes
     if (ceilingBlocks.length > 0) {
       const ceilInst = new THREE.InstancedMesh(
         this.bottomAlignedBoxGeo,
@@ -1551,7 +1929,6 @@ export class WorldGenerator {
         dummy.updateMatrix();
         ceilInst.setMatrixAt(idx, dummy.matrix);
 
-        // Register overhead AABB collider for low ceiling blocks & portal lintels (< +15m)
         if (cb.bottomY < 15.0) {
           const cCol: AABBCollider = {
             minX: cb.cx - cb.sx * 0.5,
@@ -1567,22 +1944,17 @@ export class WorldGenerator {
           this.insertColliderIntoGrid(cCol);
         }
 
-        // Linear Fluorescent Tube Fixtures under ceiling blocks (Photo 5 & Zone Seams!)
         if (cb.hasFluorescent) {
           const fHash = hash2i(Math.round(cb.cx * 3), Math.round(cb.cz * 3), this.seed + 8101);
-          const isBrokenFlicker = fHash < 0.34; // ~1/3 of fluorescent tubes stutter & buzz ominously!
+          const isBrokenFlicker = fHash < 0.34;
 
-          const housing = new THREE.Mesh(
-            new THREE.BoxGeometry(0.18, 0.05, 1.55),
-            this.bronzeMat
-          );
+          const housing = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.05, 1.55), this.ironMat);
           housing.position.set(cb.cx, cb.bottomY - 0.025, cb.cz);
           if (cb.orientation === 'X') housing.rotation.y = Math.PI * 0.5;
           group.add(housing);
 
-          const tubeMat = isBrokenFlicker
-            ? new THREE.MeshBasicMaterial({ color: 0xdcf2ff })
-            : this.tubeSteadyMat;
+          // Individual BasicMaterial per tube so any tube can flicker OR suddenly click off behind your back!
+          const tubeMat = new THREE.MeshBasicMaterial({ color: 0xdcf2ff });
           const tube = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.035, 1.46), tubeMat);
           tube.position.set(cb.cx, cb.bottomY - 0.055, cb.cz);
           if (cb.orientation === 'X') tube.rotation.y = Math.PI * 0.5;
@@ -1609,7 +1981,8 @@ export class WorldGenerator {
             phase: fHash * 40.0,
             brokenSeverity: isBrokenFlicker ? 0.55 + fHash * 1.2 : 0.0,
             currentBrightness: 1.0,
-            isCoolTube: true,
+            switchedOffBehind: false,
+            seenLit: false,
           });
         }
       });
@@ -1619,24 +1992,88 @@ export class WorldGenerator {
       group.add(ceilInst);
     }
 
-    // 4. Build Multi-Tier Open Timber & Book Lattice Canopy for Zone III (Photo 2!)
+    // 5. Zone 6 Book-Floor Plazas (Photo 8: walkable floor made of upward-facing recessed book spines!)
+    if (bookFloorCells.length > 0) {
+      const bfBody = new THREE.InstancedMesh(
+        this.topAlignedBoxGeo,
+        this.ceilingMat,
+        bookFloorCells.length
+      );
+      bookFloorCells.forEach((bf, idx) => {
+        dummy.position.set(bf.wx, bf.topY, bf.wz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(GRID_PITCH + 0.02, ABYSS_SHELF_HEIGHT, GRID_PITCH + 0.02);
+        dummy.updateMatrix();
+        bfBody.setMatrixAt(idx, dummy.matrix);
+
+        const col: AABBCollider = {
+          minX: bf.wx - GRID_PITCH * 0.51,
+          maxX: bf.wx + GRID_PITCH * 0.51,
+          minY: bf.topY - 60.0,
+          maxY: bf.topY,
+          minZ: bf.wz - GRID_PITCH * 0.51,
+          maxZ: bf.wz + GRID_PITCH * 0.51,
+          surface: 'wood',
+          climbable: true,
+        };
+        colliders.push(col);
+        this.insertColliderIntoGrid(col);
+      });
+      bfBody.instanceMatrix.needsUpdate = true;
+      bfBody.frustumCulled = false;
+      group.add(bfBody);
+    }
+
+    // 6. Zone 3 Lattice Trusses & Zone 7 Hanging Cast-Iron Plaques + High Light-Slits!
     if (hasAnyLatticeTruss) {
       this.buildLatticeCanopyTrusses(startGx, startGz, group);
     }
+    if (hasAtriumZone) {
+      this.buildAtriumPlaquesAndLightSlits(startGx, startGz, group, plaques);
+    }
 
-    // 5. Build Sunken Marble Reading Islands
+    // 7. Stone Gallery Terraces (with optional iron railings in Zone 7!)
     if (marbleCells.length > 0) {
       const mMesh = new THREE.InstancedMesh(
         this.topAlignedBoxGeo,
         this.marbleOpaqueMat,
         marbleCells.length
       );
+      const railBars: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }> = [];
+
       marbleCells.forEach((mc, idx) => {
         dummy.position.set(mc.wx, mc.topY, mc.wz);
         dummy.rotation.set(0, 0, 0);
         dummy.scale.set(GRID_PITCH + 0.02, ABYSS_SHELF_HEIGHT, GRID_PITCH + 0.02);
         dummy.updateMatrix();
         mMesh.setMatrixAt(idx, dummy.matrix);
+
+        if (mc.hasRailing) {
+          railBars.push({
+            x: mc.wx,
+            y: mc.topY + 0.92,
+            z: mc.wz,
+            sx: 0.04,
+            sy: 0.04,
+            sz: GRID_PITCH,
+          });
+          railBars.push({
+            x: mc.wx,
+            y: mc.topY + 0.46,
+            z: mc.wz - 0.65,
+            sx: 0.028,
+            sy: 0.92,
+            sz: 0.028,
+          });
+          railBars.push({
+            x: mc.wx,
+            y: mc.topY + 0.46,
+            z: mc.wz + 0.65,
+            sx: 0.028,
+            sy: 0.92,
+            sz: 0.028,
+          });
+        }
 
         const col: AABBCollider = {
           minX: mc.wx - GRID_PITCH * 0.51,
@@ -1654,20 +2091,34 @@ export class WorldGenerator {
       mMesh.instanceMatrix.needsUpdate = true;
       mMesh.frustumCulled = false;
       group.add(mMesh);
+
+      if (railBars.length > 0) {
+        const rInst = new THREE.InstancedMesh(this.centerBoxGeo, this.ironMat, railBars.length);
+        railBars.forEach((rb, i) => {
+          dummy.position.set(rb.x, rb.y, rb.z);
+          dummy.scale.set(rb.sx, rb.sy, rb.sz);
+          dummy.updateMatrix();
+          rInst.setMatrixAt(i, dummy.matrix);
+        });
+        rInst.instanceMatrix.needsUpdate = true;
+        rInst.frustumCulled = false;
+        group.add(rInst);
+      }
     }
 
     this.scene.add(group);
-    return { key, cx, cz, group, colliders, beacons, flickers, mutables, whispers };
+    return { key, cx, cz, group, colliders, flickers, mutables, plaques, whispers };
   }
 
   /**
-   * Populates realistic curb-rows & stacks of 3D books along bookcase tops (like Photos 2, 3, 4 & 5!)
-   * AND creates subtle "Behind-Your-Back" Mutable Book Totems that shift when you look away!
+   * Populates realistic clothbound/paper-paged 3D books on shelf crowns (using `bookPropMat`!)
+   * AND spawns unmistakable 4.2m-tall Mutable Bookcase Wall Sections that seal/open behind your back!
    */
-  private buildCrownBookDetailsAndMutables(
+  private buildCrownBooksAndMutableWalls(
     walkableSegs: LowerSegment[],
     group: THREE.Group,
-    mutables: MutableRealityProp[]
+    colliders: AABBCollider[],
+    mutables: MutableWallShift[]
   ): void {
     const propTomes: Array<{
       x: number;
@@ -1682,23 +2133,23 @@ export class WorldGenerator {
       b: number;
     }> = [];
 
+    // Realistic desaturated archival cloth book-cover colors
     const palette: Array<[number, number, number]> = [
-      [0.64, 0.60, 0.53], // Parchment ivory
-      [0.16, 0.18, 0.20], // Charcoal
-      [0.34, 0.20, 0.17], // Oxblood
-      [0.21, 0.27, 0.32], // Slate blue
-      [0.26, 0.29, 0.22], // Dusty olive
-      [0.44, 0.36, 0.26], // Tan leather
+      [0.62, 0.58, 0.50], // Aged linen ivory
+      [0.18, 0.20, 0.23], // Slate charcoal
+      [0.36, 0.19, 0.17], // Desaturated oxblood
+      [0.20, 0.26, 0.32], // Faded Prussian blue
+      [0.24, 0.28, 0.22], // Archive olive
+      [0.38, 0.31, 0.24], // Worn calfskin
     ];
 
     for (let i = 0; i < walkableSegs.length; i++) {
       const seg = walkableSegs[i];
       const h = hash2i(Math.round(seg.cx * 10), Math.round(seg.cz * 10), this.seed + 719);
 
-      // Place curb-lined books along outer edges of 55% of segments (leaving center path clear!)
-      if (h < 0.58) {
+      if (h < 0.56) {
         const count = Math.min(7, 2 + Math.floor(h * 10));
-        const edgeSide = h < 0.29 ? -1 : 1;
+        const edgeSide = h < 0.28 ? -1 : 1;
         for (let k = 0; k < count; k++) {
           const subH = hash2i(i * 13 + k, Math.round(seg.cz * 5), this.seed + 733);
           const alongFrac = (k / Math.max(1, count - 1) - 0.5) * 0.78;
@@ -1715,13 +2166,13 @@ export class WorldGenerator {
           for (let st = 0; st < stackN; st++) {
             const [cr, cg, cb] = palette[(i + k + st * 2) % palette.length];
             propTomes.push({
-              x: bx + (st * 0.012),
+              x: bx + st * 0.012,
               y: seg.topY + 0.022 + st * 0.044,
               z: bz,
-              sx: 0.22,
-              sy: 0.042,
-              sz: 0.30,
-              rotY: (subH * 3.14) + st * 0.22,
+              sx: 0.23,
+              sy: 0.044,
+              sz: 0.31,
+              rotY: subH * 3.14 + st * 0.22,
               r: cr,
               g: cg,
               b: cb,
@@ -1730,34 +2181,57 @@ export class WorldGenerator {
         }
       }
 
-      // Behind-Your-Back Reality Shift Totem (1 per chunk on wide or long segments!)
-      if (mutables.length < 1 && (seg.sx > 3.2 || seg.sz > 3.2) && h > 0.72) {
-        const mGroup = new THREE.Group();
-        // Tall uncanny 6-book vertical stack
-        for (let b = 0; b < 6; b++) {
-          const bk = new THREE.Mesh(
-            new THREE.BoxGeometry(0.25 - b * 0.01, 0.048, 0.33 - b * 0.01),
-            b % 2 === 0 ? this.woodMat : this.pageMat
-          );
-          bk.position.set(0, 0.024 + b * 0.049, 0);
-          bk.rotation.y = b * 0.28;
-          mGroup.add(bk);
-        }
+      // Dramatic Behind-Your-Back Shifting Bookcase Wall (up to 2 per chunk!)
+      // A full 1.85m x 4.2m bookcase block that slides across the corridor or seals a portal behind you!
+      if (mutables.length < 2 && (seg.sx > 3.0 || seg.sz > 3.0) && h > 0.62) {
+        const wallSx = seg.orientation === 'Z' ? 0.92 : 1.85;
+        const wallSz = seg.orientation === 'X' ? 0.92 : 1.85;
+        const wallSy = 4.2;
 
-        const spanX = seg.orientation === 'X' ? seg.sx * 0.34 : seg.sx * 0.25;
-        const spanZ = seg.orientation === 'Z' ? seg.sz * 0.34 : seg.sz * 0.25;
-        const posA = new THREE.Vector3(seg.cx - spanX, seg.topY, seg.cz - spanZ);
-        const posB = new THREE.Vector3(seg.cx + spanX, seg.topY, seg.cz + spanZ);
+        const mesh = new THREE.Mesh(this.bottomAlignedBoxGeo, this.bookcaseMat);
+        mesh.scale.set(wallSx, wallSy, wallSz);
 
-        mGroup.position.copy(posA);
-        group.add(mGroup);
+        const crown = new THREE.Mesh(this.bottomAlignedBoxGeo, this.woodMat);
+        crown.scale.set(wallSx + 0.06, 0.14, wallSz + 0.06);
+
+        // State A: tucked off to the side chasm; State B: blocking right across the walkable shelf!
+        const sideOffset = GRID_PITCH;
+        const posA = new THREE.Vector3(
+          seg.cx + (seg.orientation === 'Z' ? sideOffset : 0),
+          seg.topY - 0.4,
+          seg.cz + (seg.orientation === 'X' ? sideOffset : 0)
+        );
+        const posB = new THREE.Vector3(seg.cx, seg.topY, seg.cz);
+
+        mesh.position.copy(posA);
+        crown.position.set(posA.x, posA.y + wallSy, posA.z);
+        group.add(mesh);
+        group.add(crown);
+
+        const col: AABBCollider = {
+          minX: posA.x - wallSx * 0.5,
+          maxX: posA.x + wallSx * 0.5,
+          minY: posA.y,
+          maxY: posA.y + wallSy + 0.14,
+          minZ: posA.z - wallSz * 0.5,
+          maxZ: posA.z + wallSz * 0.5,
+          surface: 'wood',
+          climbable: true,
+        };
+        colliders.push(col);
+        this.insertColliderIntoGrid(col);
 
         mutables.push({
-          group: mGroup,
+          mesh,
+          crownMesh: crown,
+          collider: col,
           posA,
           posB,
-          rotYA: 0.2,
-          rotYB: 2.35,
+          rotYA: 0,
+          rotYB: 0.06, // Slight uncanny cant after sliding across behind you!
+          sx: wallSx,
+          sy: wallSy,
+          sz: wallSz,
           stateB: false,
           seenCurrentState: false,
           behindTimer: 0,
@@ -1766,9 +2240,10 @@ export class WorldGenerator {
     }
 
     if (propTomes.length > 0) {
+      // Uses dedicated `bookPropMat` (cloth cover + cream layered paper page-block edges)!
       const tomeMesh = new THREE.InstancedMesh(
         this.centerBoxGeo,
-        this.woodMat,
+        this.bookPropMat,
         propTomes.length
       );
       const dummy = new THREE.Object3D();
@@ -1779,7 +2254,7 @@ export class WorldGenerator {
         dummy.scale.set(t.sx, t.sy, t.sz);
         dummy.updateMatrix();
         tomeMesh.setMatrixAt(idx, dummy.matrix);
-        colObj.setRGB(t.r * 1.35, t.g * 1.35, t.b * 1.35);
+        colObj.setRGB(t.r, t.g, t.b);
         tomeMesh.setColorAt(idx, colObj);
       });
       tomeMesh.instanceMatrix.needsUpdate = true;
@@ -1790,16 +2265,92 @@ export class WorldGenerator {
   }
 
   /**
-   * Builds the iconic Multi-Tier Suspended Book & Timber Lattice Canopy from Photo 2!
+   * Zone 7 (Reference Photo 7): Hanging Cast-Iron Sector Plaques on Chains + High Pale Light-Slits!
    */
+  private buildAtriumPlaquesAndLightSlits(
+    startGx: number,
+    startGz: number,
+    group: THREE.Group,
+    plaques: SwayingPlaque[]
+  ): void {
+    const baseY = this.sampleMacroElevation(startGx + 6, startGz + 6, 120);
+
+    // Spawn 1-2 hanging cast-iron plaques suspended from wall brackets along the atrium gallery!
+    for (let i = 0; i < 2; i++) {
+      const gx = startGx + (i === 0 ? 1 : 10);
+      const gz = startGz + 3 + i * 5;
+      const c = this.evaluateGridCell(gx, gz);
+      if (c.zoneId !== 'cathedral_atrium') continue;
+
+      const wx = gx * GRID_PITCH + (i === 0 ? 0.55 : -0.55);
+      const wz = FIRST_ROW_Z + gz * GRID_PITCH;
+      const hangY = baseY + 2.85;
+
+      const pivot = new THREE.Group();
+      pivot.position.set(wx, hangY, wz);
+
+      // Iron wall arm
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.04, 0.04), this.ironMat);
+      arm.position.set(i === 0 ? -0.35 : 0.35, 0, 0);
+      pivot.add(arm);
+
+      // Twin hanging chains
+      for (const czOff of [-0.32, 0.32]) {
+        const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.72, 6), this.ironMat);
+        chain.position.set(0, -0.36, czOff);
+        pivot.add(chain);
+      }
+
+      // Double-sided cast-iron signboard ("СЕКТОР А-17 / УРОВНИ ∞")
+      const pIdx = Math.abs(gx * 7 + gz * 13) % this.plaqueMats.length;
+      const board = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.48, 0.96), this.plaqueMats[pIdx]);
+      board.position.set(0, -0.92, 0);
+      pivot.add(board);
+
+      group.add(pivot);
+      plaques.push({ pivot, phase: gx * 0.7 + gz * 1.3 });
+    }
+
+    // Tall pale vertical window-slit high up in the cathedral atrium wall (exact focal glow in Photo 7!)
+    if (Math.abs(startGz) % 24 === 0) {
+      const slitX = (startGx + 5.5) * GRID_PITCH;
+      const slitZ = FIRST_ROW_Z + (startGz + 6) * GRID_PITCH;
+      const slit = new THREE.Mesh(new THREE.BoxGeometry(0.55, 7.5, 0.25), this.lightSlitMat);
+      slit.position.set(slitX, baseY + 15.5, slitZ);
+      group.add(slit);
+
+      const halo = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: this.textures.glowSprite,
+          color: 0xd0dce6,
+          blending: THREE.AdditiveBlending,
+          transparent: true,
+          opacity: 0.42,
+          depthWrite: false,
+        })
+      );
+      halo.position.set(slitX, baseY + 15.5, slitZ);
+      halo.scale.set(4.5, 10.5, 1.0);
+      group.add(halo);
+    }
+  }
+
   private buildLatticeCanopyTrusses(startGx: number, startGz: number, group: THREE.Group): void {
     const chunkCenterX = (startGx + CHUNK_CELLS * 0.5 - 0.5) * GRID_PITCH;
     const chunkCenterZ = FIRST_ROW_Z + (startGz + CHUNK_CELLS * 0.5 - 0.5) * GRID_PITCH;
 
     const bookRows: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }> = [];
-    const struts: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number; rotZ: number; rotX: number }> = [];
+    const struts: Array<{
+      x: number;
+      y: number;
+      z: number;
+      sx: number;
+      sy: number;
+      sz: number;
+      rotZ: number;
+      rotX: number;
+    }> = [];
 
-    // Two elevated horizontal book-row tiers overhead (Y = +9.4m and Y = +14.2m)
     const tiers = [9.4, 14.2];
     for (const ty of tiers) {
       for (let i = 0; i < 3; i++) {
@@ -1825,7 +2376,6 @@ export class WorldGenerator {
           rotX: 0,
         });
 
-        // Diagonal wooden truss braces between tiers (exact detail at top of Photo 2!)
         struts.push({
           x: xBeam + 1.4,
           y: ty + 2.1,
@@ -1881,7 +2431,7 @@ export class WorldGenerator {
     for (let lz = 0; lz < SUPER_CELLS; lz += 2) {
       for (let lx = 0; lx < SUPER_CELLS; lx += 2) {
         const gx = startGx + lx;
-        const gz = startGz + lz;
+        const gz = superCzOffset(startGz, lz);
         const c = this.evaluateGridCell(gx, gz);
         const wx = gx * GRID_PITCH;
         const wz = FIRST_ROW_Z + gz * GRID_PITCH;
@@ -1898,8 +2448,7 @@ export class WorldGenerator {
           });
         }
 
-        // Far ceiling silhouettes so distant ceiling is never empty!
-        if (c.ceilingBottomY !== null && (lx % 4 === 0) && (lz % 4 === 0)) {
+        if (c.ceilingBottomY !== null && lx % 4 === 0 && lz % 4 === 0) {
           farBoxes.push({
             x: wx,
             y: UPPER_VOID_TOP_Y,
@@ -1910,9 +2459,7 @@ export class WorldGenerator {
           });
         }
 
-        if (c.isBeaconPeak && (c.beaconAlwaysLit || this.kindledBeaconIds.has(`beacon_${gx}_${gz}`))) {
-          farHalos.push({ x: wx, y: c.topY + 0.35, z: wz, color: 0xffd296 });
-        } else if (c.hasFluorescentTube && c.ceilingBottomY !== null) {
+        if (c.hasFluorescentTube && c.ceilingBottomY !== null) {
           farHalos.push({ x: wx, y: c.ceilingBottomY - 0.2, z: wz, color: 0xc2ebff });
         }
       }
@@ -1939,12 +2486,12 @@ export class WorldGenerator {
           color: h.color,
           blending: THREE.AdditiveBlending,
           transparent: true,
-          opacity: 0.70,
+          opacity: 0.62,
           depthWrite: false,
         })
       );
       sp.position.set(h.x, h.y, h.z);
-      sp.scale.set(3.8, 2.8, 1.0);
+      sp.scale.set(3.4, 2.4, 1.0);
       group.add(sp);
     }
 
@@ -1952,121 +2499,7 @@ export class WorldGenerator {
     return group;
   }
 
-  private createBeaconObject(
-    id: string,
-    pos: THREE.Vector3,
-    kindled: boolean,
-    fragmentIndex: number,
-    parentGroup: THREE.Group,
-    alwaysLit = false
-  ): InteractiveBeacon {
-    const holder = new THREE.Group();
-    holder.position.copy(pos);
-
-    const base = new THREE.Mesh(this.lampBaseGeo, this.bronzeMat);
-    base.position.set(0, 0.045, 0);
-    holder.add(base);
-
-    const bulb = new THREE.Mesh(
-      this.lampCylinderGeo,
-      kindled ? this.bulbLitMat : this.bulbDimMat
-    );
-    bulb.position.set(0, 0.25, 0);
-    holder.add(bulb);
-
-    const cap = new THREE.Mesh(
-      new THREE.SphereGeometry(0.172, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.5),
-      this.bronzeMat
-    );
-    cap.position.set(0, 0.425, 0);
-    holder.add(cap);
-
-    const halo = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: this.textures.glowSprite,
-        color: kindled ? 0xffe0b2 : 0xc47e3f,
-        blending: THREE.AdditiveBlending,
-        transparent: true,
-        opacity: kindled ? 0.88 : 0.40,
-        depthWrite: false,
-      })
-    );
-    halo.position.set(0, 0.30, 0);
-    halo.scale.set(kindled ? 3.0 : 1.45, kindled ? 3.0 : 1.45, 1.0);
-    holder.add(halo);
-
-    let folioGroup: THREE.Group | null = null;
-    if (!alwaysLit || id === 'entrance_lectern') {
-      folioGroup = new THREE.Group();
-      folioGroup.position.set(0, 0.025, 0.30);
-      folioGroup.rotation.y = 0.22;
-
-      const cover = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.025, 0.24), this.woodMat);
-      folioGroup.add(cover);
-
-      const pageL = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.018, 0.21), this.pageMat);
-      pageL.position.set(-0.078, 0.018, 0);
-      pageL.rotation.z = 0.06;
-      folioGroup.add(pageL);
-
-      const pageR = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.018, 0.21), this.pageMat);
-      pageR.position.set(0.078, 0.018, 0);
-      pageR.rotation.z = -0.06;
-      folioGroup.add(pageR);
-
-      holder.add(folioGroup);
-    }
-
-    parentGroup.add(holder);
-
-    return {
-      id,
-      position: pos.clone(),
-      kindled,
-      alwaysLit,
-      fragmentIndex,
-      bulbMesh: bulb,
-      haloSprite: halo,
-      folioGroup,
-    };
-  }
-
-  public kindleBeacon(beacon: InteractiveBeacon): boolean {
-    const newlyLit = !beacon.kindled;
-    beacon.kindled = true;
-    this.kindledBeaconIds.add(beacon.id);
-    beacon.bulbMesh.material = this.bulbLitMat;
-    const mat = beacon.haloSprite.material as THREE.SpriteMaterial;
-    mat.color.setHex(0xffe0b2);
-    mat.opacity = 0.92;
-    beacon.haloSprite.scale.set(3.2, 3.2, 1.0);
-    return newlyLit;
-  }
-
-  public findNearestInteractiveBeacon(playerPos: THREE.Vector3, maxDist = 2.65): InteractiveBeacon | null {
-    let best: InteractiveBeacon | null = null;
-    let bestD2 = maxDist * maxDist;
-
-    const check = (b: InteractiveBeacon) => {
-      if (b.alwaysLit && b.id !== 'entrance_lectern') return;
-      const dx = b.position.x - playerPos.x;
-      const dy = b.position.y + 0.3 - (playerPos.y + 1.0);
-      const dz = b.position.z - playerPos.z;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        best = b;
-      }
-    };
-
-    for (const b of this.entranceBeacons) check(b);
-    for (const chunk of this.nearChunks.values()) {
-      for (const b of chunk.beacons) check(b);
-    }
-    return best;
-  }
-
-  private updateLightsAndAnomalies(
+  private updateLightsShiftsAndShadows(
     playerPos: THREE.Vector3,
     camForward: THREE.Vector3,
     camRight: THREE.Vector3,
@@ -2074,6 +2507,7 @@ export class WorldGenerator {
     time: number
   ): void {
     this.globalRealityShiftCooldown = Math.max(0, this.globalRealityShiftCooldown - dt);
+    this.lightOffBehindCooldown = Math.max(0, this.lightOffBehindCooldown - dt);
     this.globalBuzzCooldown = Math.max(0, this.globalBuzzCooldown - dt);
 
     const lightCandidates: Array<{
@@ -2083,36 +2517,43 @@ export class WorldGenerator {
       d2: number;
     }> = [];
 
-    const collectBeacon = (b: InteractiveBeacon) => {
-      const pulse = 1.0 + Math.sin(time * 2.3 + b.position.x * 0.7) * (b.kindled ? 0.04 : 0.14);
-      const baseScale = b.kindled ? 3.0 : 1.45;
-      b.haloSprite.scale.setScalar(baseScale * pulse);
-
-      const d2 = b.position.distanceToSquared(playerPos);
-      if (d2 < 65 * 65) {
-        lightCandidates.push({
-          pos: new THREE.Vector3(b.position.x, b.position.y + 0.65, b.position.z),
-          color: b.kindled ? 0xffce8a : 0xc97b3a,
-          intensity: b.kindled ? 3.1 : 0.75,
-          d2,
-        });
-      }
-    };
-
-    for (const b of this.entranceBeacons) collectBeacon(b);
-
     const toVec = new THREE.Vector3();
 
     for (const chunk of this.nearChunks.values()) {
-      for (const b of chunk.beacons) collectBeacon(b);
+      // Gentle draft sway on hanging cast-iron sector plaques
+      for (const plq of chunk.plaques) {
+        plq.pivot.rotation.z = Math.sin(time * 1.25 + plq.phase) * 0.032;
+      }
 
-      // 1. Update Overhead Fluorescent Fixtures & Broken Flickering Plafonds!
+      // 1. Overhead Fluorescent Fixtures: Flickering + Clicking OFF behind player's back!
       for (const fl of chunk.flickers) {
-        const d2 = fl.pos.distanceToSquared(playerPos);
-        let brightness = 1.0;
+        if (fl.switchedOffBehind) continue;
 
+        const d2 = fl.pos.distanceToSquared(playerPos);
+        const dist = Math.sqrt(d2);
+        toVec.subVectors(fl.pos, playerPos).divideScalar(Math.max(0.01, dist));
+        const facingDot = toVec.dot(camForward);
+
+        if (facingDot > 0.4 && dist < 18.0) {
+          fl.seenLit = true;
+        } else if (
+          fl.seenLit &&
+          facingDot < -0.45 &&
+          dist > 4.0 &&
+          dist < 14.5 &&
+          this.lightOffBehindCooldown <= 0
+        ) {
+          // Suddenly click OFF behind the player's head with a crisp Bakelite switch snap!
+          this.lightOffBehindCooldown = 19.0 + Math.random() * 16.0;
+          fl.switchedOffBehind = true;
+          (fl.tubeMesh.material as THREE.MeshBasicMaterial).color.setHex(0x161a1e);
+          fl.halo.visible = false;
+          this.sound.playOldSwitchClick(toVec.dot(camRight), 1.0);
+          continue;
+        }
+
+        let brightness = 1.0;
         if (fl.brokenSeverity > 0) {
-          // Realistic dying magnetic-ballast fluorescent stutter wave
           const wave =
             Math.sin(time * 19.7 + fl.phase) *
             Math.sin(time * 7.3 + fl.phase * 2.1) *
@@ -2126,12 +2567,10 @@ export class WorldGenerator {
           tMat.color.setRGB(0.85 * brightness, 0.95 * brightness, 1.0 * brightness);
           (fl.halo.material as THREE.SpriteMaterial).opacity = 0.58 * brightness;
 
-          // Trigger localized 3D electrical buzz when tube stutters nearby!
           if (d2 < 17 * 17 && prevBright > 0.7 && brightness < 0.3 && this.globalBuzzCooldown <= 0) {
-            this.globalBuzzCooldown = 0.22 + Math.random() * 0.35;
-            toVec.subVectors(fl.pos, playerPos).normalize();
+            this.globalBuzzCooldown = 0.24 + Math.random() * 0.35;
             const pan = toVec.dot(camRight);
-            const prox = 1.0 - Math.sqrt(d2) / 17.0;
+            const prox = 1.0 - dist / 17.0;
             this.sound.playFluorescentStutter(pan, prox);
           }
         }
@@ -2146,41 +2585,59 @@ export class WorldGenerator {
         }
       }
 
-      // 2. Localized Whispering / Rustling Shelf Anomalies!
+      // 2. Whispering Shelf Anomalies
       for (const wn of chunk.whispers) {
         wn.cooldown -= dt;
         const d2 = wn.pos.distanceToSquared(playerPos);
-        if (d2 < 8.5 * 8.5 && wn.cooldown <= 0) {
-          wn.cooldown = 22.0 + Math.random() * 24.0;
+        if (d2 < 9.5 * 9.5 && wn.cooldown <= 0) {
+          wn.cooldown = 16.0 + Math.random() * 18.0;
           toVec.subVectors(wn.pos, playerPos).normalize();
           const pan = toVec.dot(camRight);
-          const prox = 1.0 - Math.sqrt(d2) / 8.5;
+          const prox = 1.0 - Math.sqrt(d2) / 9.5;
           this.sound.playAnomalyWhisperPulse(pan, prox);
         }
       }
 
-      // 3. Behind-Your-Back Reality Shifts ("меняющиеся детали, если обернуться")!
+      // 3. Dramatic Behind-Your-Back Wall & Passageway Shifts!
       for (const mut of chunk.mutables) {
-        const curWorldPos = mut.group.position;
-        const dist = curWorldPos.distanceTo(playerPos);
-        if (dist > 22.0 || dist < 2.2) continue;
+        const curPos = mut.mesh.position;
+        const dist = curPos.distanceTo(playerPos);
+        if (dist > 21.0 || dist < 2.8) continue;
 
-        toVec.subVectors(curWorldPos, playerPos).normalize();
+        toVec.subVectors(curPos, playerPos).divideScalar(dist);
         const facingDot = toVec.dot(camForward);
 
-        if (facingDot > 0.48 && dist < 16.5) {
+        if (facingDot > 0.42 && dist < 16.5) {
           mut.seenCurrentState = true;
           mut.behindTimer = 0;
-        } else if (mut.seenCurrentState && facingDot < -0.45) {
-          // Object is strictly behind player's back!
+        } else if (mut.seenCurrentState && facingDot < -0.36) {
+          // Ensure target position is also safely behind & away from player body!
+          const nextPos = mut.stateB ? mut.posA : mut.posB;
+          if (nextPos.distanceTo(playerPos) < 2.6) continue;
+
           mut.behindTimer += dt;
-          if (mut.behindTimer > 1.25 && this.globalRealityShiftCooldown <= 0) {
-            this.globalRealityShiftCooldown = 19.0 + Math.random() * 14.0;
+          if (mut.behindTimer > 0.65 && this.globalRealityShiftCooldown <= 0) {
+            this.globalRealityShiftCooldown = 11.0 + Math.random() * 11.0;
             mut.stateB = !mut.stateB;
             mut.seenCurrentState = false;
             mut.behindTimer = 0;
-            mut.group.position.copy(mut.stateB ? mut.posB : mut.posA);
-            mut.group.rotation.y = mut.stateB ? mut.rotYB : mut.rotYA;
+
+            const target = mut.stateB ? mut.posB : mut.posA;
+            const rotY = mut.stateB ? mut.rotYB : mut.rotYA;
+            mut.mesh.position.copy(target);
+            mut.mesh.rotation.y = rotY;
+            mut.crownMesh.position.set(target.x, target.y + mut.sy, target.z);
+            mut.crownMesh.rotation.y = rotY;
+
+            // Update live physics AABB in spatialGrid!
+            this.removeColliderFromGrid(mut.collider);
+            mut.collider.minX = target.x - mut.sx * 0.5;
+            mut.collider.maxX = target.x + mut.sx * 0.5;
+            mut.collider.minY = target.y;
+            mut.collider.maxY = target.y + mut.sy + 0.14;
+            mut.collider.minZ = target.z - mut.sz * 0.5;
+            mut.collider.maxZ = target.z + mut.sz * 0.5;
+            this.insertColliderIntoGrid(mut.collider);
 
             const pan = toVec.dot(camRight);
             this.sound.playSubtleShiftBehind(pan);
@@ -2189,8 +2646,10 @@ export class WorldGenerator {
       }
     }
 
-    lightCandidates.sort((a, b) => a.d2 - b.d2);
+    // 4. Update Peripheral Shadow Figure ("движение тени по краям экрана краем глаза")!
+    this.updatePeripheralShadow(playerPos, camForward, camRight, dt);
 
+    lightCandidates.sort((a, b) => a.d2 - b.d2);
     for (let i = 0; i < this.dynamicLightPool.length; i++) {
       const pl = this.dynamicLightPool[i];
       if (i < lightCandidates.length) {
@@ -2200,6 +2659,102 @@ export class WorldGenerator {
         pl.intensity = c.intensity;
       } else {
         pl.intensity = 0;
+      }
+    }
+  }
+
+  /**
+   * Spawns & animates elusive shadow movement strictly at the outer edges of the player's FOV (32°..53°).
+   * Looking directly toward it causes it to immediately slip behind an adjacent bookcase corner!
+   */
+  private updatePeripheralShadow(
+    playerPos: THREE.Vector3,
+    camForward: THREE.Vector3,
+    camRight: THREE.Vector3,
+    dt: number
+  ): void {
+    const horizFwd = new THREE.Vector3(camForward.x, 0, camForward.z);
+    if (horizFwd.lengthSq() < 0.01) return;
+    horizFwd.normalize();
+
+    if (!this.shadowActive) {
+      this.shadowSpawnCooldown -= dt;
+      if (this.shadowSpawnCooldown > 0) return;
+
+      // Try to place a peripheral shadow at ~38°..48° left or right on a real shelf 13..24m away!
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const angle = side * (0.66 + Math.random() * 0.18); // ~38°..48° -> outer edge of screen!
+      const dist = 13.5 + Math.random() * 10.5;
+
+      const dirX = horizFwd.x * Math.cos(angle) - horizFwd.z * Math.sin(angle);
+      const dirZ = horizFwd.x * Math.sin(angle) + horizFwd.z * Math.cos(angle);
+
+      const candX = playerPos.x + dirX * dist;
+      const candZ = playerPos.z + dirZ * dist;
+      const gx = Math.round(candX / GRID_PITCH);
+      const gz = Math.round((candZ - FIRST_ROW_Z) / GRID_PITCH);
+      const cell = this.evaluateGridCell(gx, gz);
+
+      if (cell.occupied && !cell.pierceCeiling && Math.abs(cell.topY - playerPos.y) < 5.5) {
+        const sx = gx * GRID_PITCH;
+        const sz = FIRST_ROW_Z + gz * GRID_PITCH;
+        this.shadowStartPos.set(sx, cell.topY, sz);
+        // Retreat vector slips sideways/back behind the adjacent shelf row!
+        this.shadowHidePos.set(
+          sx + side * 1.45 + dirX * 0.85,
+          cell.topY - 0.15,
+          sz + dirZ * 1.25
+        );
+
+        this.shadowGroup.position.copy(this.shadowStartPos);
+        this.shadowGroup.visible = true;
+        this.shadowActive = true;
+        this.shadowRetreating = false;
+        this.shadowTimer = 0;
+        this.shadowRetreatTimer = 0;
+        this.shadowMaxLife = 2.1 + Math.random() * 1.1;
+        this.shadowSpawnCooldown = 14.0 + Math.random() * 15.0;
+        for (const m of this.shadowBodyMats) m.opacity = 0.82;
+      } else {
+        this.shadowSpawnCooldown = 2.5;
+      }
+      return;
+    }
+
+    // Active shadow update
+    this.shadowTimer += dt;
+    const toShadow = new THREE.Vector3().subVectors(this.shadowGroup.position, playerPos);
+    const dist = toShadow.length();
+    toShadow.divideScalar(Math.max(0.01, dist));
+    const dot = toShadow.dot(camForward);
+
+    // Trigger rapid slip-behind-corner if player turns camera toward it (dot > 0.84 -> < 32° from center) or life expires!
+    if (!this.shadowRetreating && (dot > 0.84 || this.shadowTimer >= this.shadowMaxLife || dist < 6.5)) {
+      this.shadowRetreating = true;
+      this.shadowRetreatTimer = 0;
+      if (dot > 0.80) {
+        this.sound.playPeripheralShadowVanish(toShadow.dot(camRight));
+      }
+    }
+
+    if (!this.shadowRetreating) {
+      // Subtle creeping motion across the peripheral edge of vision!
+      const creepT = clamp(this.shadowTimer / this.shadowMaxLife, 0, 1) * 0.42;
+      this.shadowGroup.position.lerpVectors(this.shadowStartPos, this.shadowHidePos, creepT);
+    } else {
+      this.shadowRetreatTimer += dt;
+      const rt = clamp(this.shadowRetreatTimer / 0.19, 0, 1);
+      this.shadowGroup.position.lerpVectors(
+        this.shadowGroup.position,
+        this.shadowHidePos,
+        0.35 + rt * 0.65
+      );
+      for (const m of this.shadowBodyMats) {
+        m.opacity = 0.82 * (1.0 - rt);
+      }
+      if (rt >= 1.0) {
+        this.shadowActive = false;
+        this.shadowGroup.visible = false;
       }
     }
   }
@@ -2335,4 +2890,8 @@ export class WorldGenerator {
       this.insertColliderIntoGrid(col);
     }
   }
+}
+
+function superCzOffset(startGz: number, lz: number): number {
+  return startGz + lz;
 }
