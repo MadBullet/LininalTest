@@ -74,8 +74,11 @@ export class ZoneAmbience {
   constructor(private ctx:AudioContext,_noise:AudioBuffer,dry:AudioNode,_legacyWet:GainNode){
     (Object.entries(ZONE_AMBIENCE) as [ZoneId,AmbienceProfile][]).forEach(([zone,profile],index)=>{
       const source=ctx.createBufferSource();
-      const buffer=ctx.createBuffer(2,Math.ceil(ctx.sampleRate*14.3),ctx.sampleRate);
-      for(let channel=0;channel<2;channel++)buffer.getChannelData(channel).set(synthesizeAmbience(profile,ctx.sampleRate,14.3,7919+index*3011+channel*131));
+      // Resample a fixed-rate source instead of building 12 full hardware-rate
+      // buffers on the first click (especially costly at 96/192 kHz).
+      const rate=Math.min(ctx.sampleRate,16000);
+      const buffer=ctx.createBuffer(2,Math.ceil(rate*14.3),rate);
+      for(let channel=0;channel<2;channel++)buffer.getChannelData(channel).set(synthesizeAmbience(profile,rate,14.3,7919+index*3011+channel*131));
       source.buffer=buffer;source.loop=true;
       const gain=ctx.createGain();gain.gain.value=0;
       const wet=ctx.createGain();wet.gain.value=profile.wet;

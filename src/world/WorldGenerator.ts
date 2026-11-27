@@ -1602,7 +1602,7 @@ export class WorldGenerator {
       if(physical&&v.material==='light') {
         const tube=new THREE.Mesh(this.centerBoxGeo,this.tubeSteadyMat);tube.position.set(part.x,part.y,part.z);tube.scale.set(part.w,part.h,part.d);group.add(tube);
         const halo=new THREE.Sprite(new THREE.SpriteMaterial({map:this.textures.glowSprite,color:0xc2d4df,transparent:true,opacity:.1,depthWrite:false}));halo.position.copy(tube.position);halo.scale.set(1.2,.6,1);group.add(halo);
-        flickers.push({pos:tube.position.clone(),tubeMesh:tube,halo,phase:v.x+v.z,brokenSeverity:.05,currentBrightness:1,switchedOffBehind:false,seenLit:false});
+        flickers.push({pos:tube.position.clone(),tubeMesh:tube,halo,phase:v.x+v.z,brokenSeverity:0,currentBrightness:1,switchedOffBehind:false,seenLit:false});
       }
     }
     const dummy=new THREE.Object3D();
@@ -2746,7 +2746,7 @@ export class WorldGenerator {
         if (facingDot > 0.4 && dist < 18.0) {
           fl.seenLit = true;
         } else if (
-          fl.seenLit &&
+          fl.brokenSeverity>0 && fl.seenLit &&
           facingDot < -0.45 &&
           dist > 4.0 &&
           dist < 14.5 &&
@@ -2788,7 +2788,7 @@ export class WorldGenerator {
           lightCandidates.push({
             pos: fl.pos,
             color: 0xc2e8ff,
-            intensity: 2.85 * brightness,
+            intensity: 22 * brightness,
             d2,
           });
         }

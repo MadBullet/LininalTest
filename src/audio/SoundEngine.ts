@@ -7,6 +7,16 @@ export type SurfaceMaterial = 'marble' | 'wood';
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain!: GainNode;
+  private outputMeter:AnalyserNode|null=null;
+  private audioError='';
+  private requestAudioStart():void {
+    if(!this.ctx)return;
+    void this.ctx.resume().then(()=>{this.audioError='';}).catch(error=>{this.audioError=String(error);console.error('Audio output resume failed',error);});
+  }
+  public getOutputHealth():{state:string;volume:number;rms:number;error:string}{
+    let rms=0;if(this.outputMeter){const values=new Float32Array(this.outputMeter.fftSize);this.outputMeter.getFloatTimeDomainData(values);for(const value of values)rms+=value*value;rms=Math.sqrt(rms/values.length);}
+    return {state:this.ctx?.state??'not-started',volume:this.volume,rms,error:this.audioError};
+  }
   private reverbNode!: ConvolverNode;
   private reverbGain!: GainNode;
   private dryGain!: GainNode;
@@ -50,8 +60,8 @@ export class SoundEngine {
 
   public init(): void {
     if (this.initialized) {
-      if (this.ctx && this.ctx.state === 'suspended') {
-        this.ctx.resume().catch(() => {});
+      if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
+        this.requestAudioStart();
       }
       return;
     }
@@ -61,7 +71,10 @@ export class SoundEngine {
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
-    this.ctx = new AudioCtx();
+    this.ctx = new AudioCtx({latencyHint:'interactive'});
+    // Request output while the click still owns user activation, BEFORE any
+    // procedural buffers are built. Do not silently swallow device/policy errors.
+    this.requestAudioStart();
     this.masterGain = this.ctx.createGain();
     this.masterGain.gain.value = this.volume;
 
@@ -73,7 +86,8 @@ export class SoundEngine {
     compressor.release.value = 0.22;
 
     this.masterGain.connect(compressor);
-    compressor.connect(this.ctx.destination);
+    this.outputMeter=this.ctx.createAnalyser();this.outputMeter.fftSize=2048;
+    compressor.connect(this.outputMeter);this.outputMeter.connect(this.ctx.destination);
 
     this.dryGain = this.ctx.createGain();
     this.dryGain.gain.value = 0.85;
@@ -95,12 +109,16 @@ export class SoundEngine {
   }
 
   public resume(): void {
-    if (!this.initialized) {
-      this.init();
-      return;
-    }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+    if(this.ctx?.state==='closed'){this.ctx=null;this.initialized=false;}
+    try {
+      if(!this.initialized)this.init();
+      this.requestAudioStart();
+    } catch(error) {
+      this.audioError=String(error);
+      console.error('Game audio initialization failed',error);
+      // Do not leave a partially built context presented as a working engine.
+      this.initialized=false;
+      void this.ctx?.close().catch(()=>{});
     }
   }
 

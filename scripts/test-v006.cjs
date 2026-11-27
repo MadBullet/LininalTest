@@ -7,6 +7,7 @@ const {WorldGenerator,THREE}=require('./test-v004.cjs');
 // Retain physical-object/network regressions below, and test the replacement
 // geometry and audio through the same modules used by the live game.
 require('./test-spatial.cjs');
+require('./test-interiors.cjs');
 require('./test-zone-ambience.cjs');
 require('./test-rare-visitor.cjs');
 // Sleeping books stop rotating on a real collider and wake after support removal.

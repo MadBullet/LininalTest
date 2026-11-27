@@ -1,3 +1,4 @@
+import { version as gameVersion } from '../package.json';
 import { RareVisitor } from './world/RareVisitor';
 import { sampleSpaceSurface } from './world/SpatialArchitecture';
 import { CoopSession } from './CoopSession';
@@ -436,8 +437,14 @@ class LiminalLibraryGame {
     });
 
     const volRange = document.getElementById('range-volume') as HTMLInputElement;
+    const audioStatus=document.createElement('p');audioStatus.id='audio-health';audioStatus.textContent='Звук включается после начала игры';
+    const retryAudio=document.createElement('button');retryAudio.textContent='Повторить запуск звука';retryAudio.type='button';retryAudio.addEventListener('click',()=>{this.sound.resume();window.setTimeout(()=>{const h=this.sound.getOutputHealth();audioStatus.textContent=h.error||`Звуковой выход: ${h.state}`;},500);});
+    volRange.parentElement?.append(audioStatus,retryAudio);
+    document.title=`Свод Тысячи Полок — Лиминальная Библиотека (${gameVersion})`;
+
     volRange.addEventListener('input', () => {
       this.sound.setVolume(Number(volRange.value) / 100);
+      const h=this.sound.getOutputHealth();audioStatus.textContent=h.volume===0?'Громкость игры: 0 — звук выключен':`Громкость игры: ${Math.round(h.volume*100)}%, выход: ${h.state}`;
     });
 
     const sensRange = document.getElementById('range-sens') as HTMLInputElement;
@@ -500,6 +507,11 @@ class LiminalLibraryGame {
 
   private resumeGame(): void {
     this.sound.resume();
+    window.setTimeout(()=>{
+      const health=this.sound.getOutputHealth();
+      const status=document.getElementById('audio-health');
+      if(status)status.textContent=health.error?'Звуковой выход: ошибка. Нажмите «Повторить запуск звука».':health.state==='running'?(health.volume===0?'Громкость игры: 0 — звук выключен':health.rms>.00001?'Звуковой выход активен, сигнал есть':'Выход активен; сигнал пока не обнаружен'):`Звуковой выход: ${health.state}. Нажмите «Повторить запуск звука».`;
+    },1500);
     if (!this.hasStartedOnce) {
       this.hasStartedOnce = true;
       const p = ZONE_PROFILES.entrance_amber;

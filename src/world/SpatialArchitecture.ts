@@ -1,3 +1,4 @@
+import { encloseSpace } from './InteriorEnvelope';
 import { hash2i } from '../math/SeededRandom';
 import type { ZoneId } from './ZoneSystem';
 import { SPACE_SIZE,spaceCoordinates,spaceTheme } from './SpatialTheme';
@@ -219,6 +220,7 @@ export function createSpace(mx:number,mz:number,seed:number,forcedZone?:ZoneId):
  for(const p of result.nodes){const original=p.y;for(const v of result.volumes){const top=v.y+v.h/2;if(v.solid&&v.role!=='roof'&&v.role!=='furniture'&&v.role!=='fragile'&&Math.abs(p.x-v.x)<v.w/2+.24&&Math.abs(p.z-v.z)<v.d/2+.24&&top>p.y&&top-p.y<=TRAVERSAL.rise)p.y=top;}if(p.y>original+.01)result.volumes.push({x:p.x,y:p.y-36,z:p.z,w:p.sizeX??p.w,h:72,d:p.sizeZ??p.w,material:'book',role:'floor',solid:true});}
 
  for(const e of result.links){const a=result.nodes[e.a],b=result.nodes[e.b],dx=b.x-a.x,dz=b.z-a.z,length=Math.hypot(dx,dz);e.rise=Math.abs(a.y-b.y);if(length>0)e.gap=Math.max(0,length-(((a.sizeX??a.w)+(b.sizeX??b.w))*Math.abs(dx)+((a.sizeZ??a.w)+(b.sizeZ??b.w))*Math.abs(dz))/(2*length));e.action=e.gap>.15?'jump':e.rise>.28?'mantle':'walk';}
+ encloseSpace(result);
  return result;
 }
 export function getSpace(mx:number,mz:number,seed:number):SpaceLayout {
