@@ -6,11 +6,13 @@ vm.runInNewContext(buildSync({entryPoints:['src/audio/ZoneAmbience.ts'],bundle:t
 const {ZONE_AMBIENCE,synthesizeAmbience,ZoneAmbience}=moduleObject.exports;
 const signals=[];
 for(const [zone,profile]of Object.entries(ZONE_AMBIENCE)){
- const signal=synthesizeAmbience(profile,12000,8,7321);
+ const signal=synthesizeAmbience(profile,12000,47.3,7321);
  let energy=0,peak=0,difference=0;
  for(let i=0;i<signal.length;i++){assert(Number.isFinite(signal[i]));energy+=signal[i]**2;peak=Math.max(peak,Math.abs(signal[i]));if(i)difference+=(signal[i]-signal[i-1])**2;}
  const rms=Math.sqrt(energy/signal.length);
- assert(rms>.065&&rms<.1,`${zone}: audible, normalized RMS ${rms}`);
+ assert(rms>.0001&&rms<.012,`${zone}: quiet sparse RMS ${rms}`);
+ let silent=0;for(let i=0;i<signal.length;i+=1200){let e=0;for(let j=i;j<Math.min(i+1200,signal.length);j++)e+=signal[j]**2;if(e/1200<1e-10)silent++;}
+ assert(silent/(signal.length/1200)>.35,zone+': at least 35% genuine quiet intervals');
  assert(peak<.98,`${zone}: no hard clipping`);
  assert(Math.abs(signal[0]-signal.at(-1))<.6,`${zone}: loop seam`);
  console.log(zone,JSON.stringify({rms:+rms.toFixed(4),peak:+peak.toFixed(3),brightness:+(difference/energy).toFixed(3)}));
@@ -32,7 +34,7 @@ ambience.update('entrance_amber','paper_bindery',.5,1,1);
 assert.equal(params.filter((n,i)=>i%2===0&&n.gain.value>0).length,2);
 ambience.update('paper_bindery','paper_bindery',1,0,0);
 assert.equal(params.filter((n,i)=>i%2===0&&n.gain.value>0).length,1);
-console.log('PASS: 12 source textures, normalized audibility, pairwise signal diversity and independent-room crossfades. Listening review still required.');
+console.log('PASS: 12 source textures, quiet episodes and silent intervals, pairwise signal diversity and independent-room crossfades. Listening review still required.');
 
 const events=()=>params.reduce((n,p)=>n+p.gain.calls,0);
 const beforeEvents=events();for(let i=0;i<200;i++)ambience.update('paper_bindery','paper_bindery',1,0,0);

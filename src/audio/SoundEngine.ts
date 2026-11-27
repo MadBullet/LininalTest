@@ -233,107 +233,6 @@ export class SoundEngine {
 
   private setupContinuousAmbience(): void {
     const ctx = this.ctx!;
-    const now = ctx.currentTime;
-
-    // 1. Deep architectural sub-drone
-    this.droneGain = ctx.createGain();
-    this.droneGain.gain.setValueAtTime(0.001, now);
-    this.droneGain.gain.exponentialRampToValueAtTime(0.15, now + 2.5);
-
-    const droneFilter = ctx.createBiquadFilter();
-    droneFilter.type = 'lowpass';
-    droneFilter.frequency.value = 155;
-    droneFilter.Q.value = 1.6;
-
-    const lfo = ctx.createOscillator();
-    const lfoGain = ctx.createGain();
-    lfo.frequency.value = 0.048;
-    lfoGain.gain.value = 38;
-    lfo.connect(lfoGain);
-    lfoGain.connect(droneFilter.frequency);
-    lfo.start();
-
-    const baseFreqs = [36.71, 55.0, 55.24, 82.41];
-    const baseAmps = [0.28, 0.34, 0.25, 0.16];
-    baseFreqs.forEach((f, idx) => {
-      const osc = ctx.createOscillator();
-      osc.type = idx < 2 ? 'sine' : 'triangle';
-      osc.frequency.value = f;
-      const g = ctx.createGain();
-      g.gain.value = baseAmps[idx];
-      osc.connect(g);
-      g.connect(droneFilter);
-      osc.start();
-    });
-    droneFilter.connect(this.droneGain);
-    this.droneGain.connect(this.dryGain);
-
-    // 2. Ominous Uncanny Dissonance Layer
-    this.dissonanceGain = ctx.createGain();
-    this.dissonanceGain.gain.value = 0.025;
-
-    this.dissonanceFilter = ctx.createBiquadFilter();
-    this.dissonanceFilter.type = 'bandpass';
-    this.dissonanceFilter.frequency.value = 195;
-    this.dissonanceFilter.Q.value = 2.4;
-
-    const eerieLfo = ctx.createOscillator();
-    const eerieLfoGain = ctx.createGain();
-    eerieLfo.frequency.value = 0.031;
-    eerieLfoGain.gain.value = 2.2;
-    eerieLfo.connect(eerieLfoGain);
-    eerieLfo.start();
-
-    [58.27, 77.78, 116.54, 155.56].forEach((f, idx) => {
-      const osc = ctx.createOscillator();
-      osc.type = idx % 2 === 0 ? 'sawtooth' : 'triangle';
-      osc.frequency.value = f;
-      eerieLfoGain.connect(osc.detune);
-      const g = ctx.createGain();
-      g.gain.value = 0.14 / (1 + idx * 0.45);
-      osc.connect(g);
-      g.connect(this.dissonanceFilter!);
-      osc.start();
-    });
-    this.dissonanceFilter.connect(this.dissonanceGain);
-    this.dissonanceGain.connect(this.reverbNode);
-    this.dissonanceGain.connect(this.dryGain);
-
-    // 3. Cold Fluorescent 100Hz/200Hz Ballast Hum Layer
-    this.fluorescentGain = ctx.createGain();
-    this.fluorescentGain.gain.value = 0.0;
-    const humBp = ctx.createBiquadFilter();
-    humBp.type = 'bandpass';
-    humBp.frequency.value = 200;
-    humBp.Q.value = 3.5;
-    [100.0, 200.2, 300.1].forEach((f, i) => {
-      const osc = ctx.createOscillator();
-      osc.type = 'sawtooth';
-      osc.frequency.value = f;
-      const g = ctx.createGain();
-      g.gain.value = 0.08 / (i + 1);
-      osc.connect(g);
-      g.connect(humBp);
-      osc.start();
-    });
-    humBp.connect(this.fluorescentGain);
-    this.fluorescentGain.connect(this.dryGain);
-
-    // 4. High Glassy Lattice Draft
-    this.latticeAirGain = ctx.createGain();
-    this.latticeAirGain.gain.value = 0.008;
-    const latSrc = ctx.createBufferSource();
-    latSrc.buffer = this.noiseBuffer;
-    latSrc.loop = true;
-    const latBp = ctx.createBiquadFilter();
-    latBp.type = 'bandpass';
-    latBp.frequency.value = 740;
-    latBp.Q.value = 6.5;
-    latSrc.connect(latBp);
-    latBp.connect(this.latticeAirGain);
-    this.latticeAirGain.connect(this.reverbNode);
-    latSrc.start();
-
     // 5. Dynamic Abyss Wind & Freefall Rush
     const windSrc = ctx.createBufferSource();
     windSrc.buffer = this.noiseBuffer;
@@ -345,7 +244,7 @@ export class SoundEngine {
     this.abyssWindFilter.Q.value = 0.9;
 
     this.abyssWindGain = ctx.createGain();
-    this.abyssWindGain.gain.value = 0.025;
+    this.abyssWindGain.gain.value = 0;
 
     windSrc.connect(this.abyssWindFilter);
     this.abyssWindFilter.connect(this.abyssWindGain);
@@ -353,25 +252,6 @@ export class SoundEngine {
     this.abyssWindGain.connect(this.reverbNode);
     windSrc.start();
 
-    // 6. Subtle Analog Flashlight Filament Buzz (audible only when distorting near an anomaly!)
-    this.filamentBuzzGain = ctx.createGain();
-    this.filamentBuzzGain.gain.value = 0.0;
-    const buzzBp = ctx.createBiquadFilter();
-    buzzBp.type = 'bandpass';
-    buzzBp.frequency.value = 1680;
-    buzzBp.Q.value = 4.2;
-    [136, 412, 1740].forEach((f, idx) => {
-      const osc = ctx.createOscillator();
-      osc.type = idx === 2 ? 'sine' : 'sawtooth';
-      osc.frequency.value = f;
-      const g = ctx.createGain();
-      g.gain.value = idx === 2 ? 0.022 : 0.045;
-      osc.connect(g);
-      g.connect(buzzBp);
-      osc.start();
-    });
-    buzzBp.connect(this.filamentBuzzGain);
-    this.filamentBuzzGain.connect(this.dryGain);
   }
 
   public setFlashlightAnomalyBuzz(intensity: number): void {
@@ -432,7 +312,7 @@ export class SoundEngine {
 
     const targetWindGain = isFallingInAbyss
       ? clamp(0.14 + (fallSpeed / 42) * 0.58, 0.14, 0.72)
-      : clamp(0.022 + overAbyssFactor * 0.048 + lookDownFactor * 0.042 + (fallSpeed / 25) * 0.18, 0.02, 0.35);
+      : (fallSpeed>3?clamp((fallSpeed-3)*.004,0,.08):0);
 
     const targetWindFreq = isFallingInAbyss
       ? clamp(240 + fallSpeed * 32, 240, 1850)

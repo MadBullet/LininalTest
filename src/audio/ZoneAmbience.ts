@@ -27,45 +27,37 @@ function randomStream(seed:number):()=>number {
   return ()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296;};
 }
 
-/** Offline, deterministic synthesis. Exported for objective signal regression tests.
- * Circular crossfade removes loop-edge clicks; stochastic envelopes avoid a beat.
+/** Sparse architectural episodes with silent intervals, not normalized noise beds.
+ * Smooth envelopes and a low-pass keep paper/wood detail out of the harsh band.
+ * No oscillators, beat, knocks or presence voices are part of this layer.
  */
 export function synthesizeAmbience(profile:AmbienceProfile,sampleRate:number,seconds:number,seed:number):Float32Array {
-  const count=Math.ceil(sampleRate*seconds),fade=Math.floor(sampleRate*.6);
-  const data=new Float32Array(count+fade),random=randomStream(seed);
-  const lp=(hz:number)=>1-Math.exp(-2*Math.PI*hz/sampleRate);
-  const slow=lp(profile.low),fast=lp(profile.high),drift=lp(profile.motion);
-  let bass=0,air=0,flutter=0,pressure=0,last=0;
-  for(let i=0;i<data.length;i++){
-    const white=random()*2-1;
-    bass+=slow*(white-bass);air+=fast*(white-air);
-    pressure+=drift*(random()*2-1-pressure);
-    flutter+=.018*(Math.abs(white)-flutter);
-    const swell=Math.max(.6,Math.min(1.4,1+pressure*Math.sqrt(sampleRate/profile.motion)*profile.depth));
-    const grit=(white-last)*Math.pow(Math.max(0,flutter-.43)*9,2);last=white;
-    let value=0;
-    switch(profile.texture){
-      case 'vent':value=bass*2.8+(air-bass)*.45;break;
-      case 'pressure':value=bass*2.5*swell+(air-bass)*.1;break;
-      case 'whistle':value=(air-bass)*1.6*swell+bass*.3;break;
-      case 'draft':value=bass*3.8*swell+air*.55*swell*swell;break;
-      case 'electric':value=(air-bass)*.8+Math.tanh(white*9)*profile.grain*(.25+flutter);break;
-      case 'wood':value=Math.tanh((air-bass)*5)*.65+grit*.18-bass*.7;break;
-      case 'cavern':value=bass*4.5+(air-bass)*.18;break;
-      case 'strain':value=Math.tanh(bass*7)*.5*swell+grit*.8;break;
-      case 'duct':value=(air-bass)*2.2+bass*.15;break;
-      case 'mass':value=Math.tanh(bass*28)*.8+Math.tanh(air*9)*.35*swell;break;
-      case 'paper':value=(white-air)*.7+(air-bass)*.9+grit*profile.grain;break;
-      case 'hollow':value=bass*2+(air-bass)*.55*swell;break;
+  const output=new Float32Array(Math.ceil(sampleRate*seconds));
+  const kinds:Texture[]=['vent','pressure','whistle','draft','electric','wood','cavern','strain','duct','mass','paper','hollow'];
+  const kind=kinds.indexOf(profile.texture),random=randomStream(seed+kind*3011);
+  let time=1+random()*2;
+  while(time<seconds-1){
+    const woody=['wood','strain','mass'].includes(profile.texture);
+    const papery=profile.texture==='paper';
+    const duration=papery?.45+random()*1.2:woody?.65+random()*1.8:1.5+random()*3;
+    const start=Math.floor(time*sampleRate),length=Math.min(Math.floor(duration*sampleRate),output.length-start);
+    const cutoff=Math.min(2200,Math.max(250,profile.high*.48));
+    const alpha=1-Math.exp(-2*Math.PI*cutoff/sampleRate);
+    const lowAlpha=1-Math.exp(-2*Math.PI*(70+kind*17)/sampleRate);
+    let low=0,air=0,grain=0;
+    for(let i=0;i<length;i++){
+      const t=i/length,white=random()*2-1;
+      air+=alpha*(white-air);low+=lowAlpha*(white-low);
+      grain+=.003*(random()-grain);
+      const envelope=Math.sin(Math.PI*t)**2;
+      // Small irregular folds/strain within an episode; never a gated bed.
+      const detail=papery?Math.max(.12,grain):woody?Math.max(.2,grain):.7;
+      const texture=woody?low*1.3+(air-low)*.16:papery?(air-low)*.7:low*.6+(air-low)*.3;
+      output[start+i]+=texture*envelope*detail*.11;
     }
-    data[i]=value*(.65+.35*swell);
+    time+=duration+3.5+random()*(papery?6:11);
   }
-  // Fold the overrun onto the start, including its continuing filter state.
-  for(let i=0;i<fade;i++){const t=i/fade;data[i]=data[count+i]*(1-t)+data[i]*t;}
-  const output=data.slice(0,count);
-  let energy=0;for(const sample of output)energy+=sample*sample;
-  const scale=.085/Math.max(.001,Math.sqrt(energy/count));
-  for(let i=0;i<count;i++)output[i]=Math.tanh(output[i]*scale);
+  // Leave both edges silent: looping cannot click or form a sustained hiss.
   return output;
 }
 
@@ -77,8 +69,8 @@ export class ZoneAmbience {
       // Resample a fixed-rate source instead of building 12 full hardware-rate
       // buffers on the first click (especially costly at 96/192 kHz).
       const rate=Math.min(ctx.sampleRate,16000);
-      const buffer=ctx.createBuffer(2,Math.ceil(rate*14.3),rate);
-      for(let channel=0;channel<2;channel++)buffer.getChannelData(channel).set(synthesizeAmbience(profile,rate,14.3,7919+index*3011+channel*131));
+      const buffer=ctx.createBuffer(2,Math.ceil(rate*47.3),rate);
+      for(let channel=0;channel<2;channel++)buffer.getChannelData(channel).set(synthesizeAmbience(profile,rate,47.3,7919+index*3011+channel*131));
       source.buffer=buffer;source.loop=true;
       const gain=ctx.createGain();gain.gain.value=0;
       const wet=ctx.createGain();wet.gain.value=profile.wet;
@@ -96,7 +88,7 @@ export class ZoneAmbience {
       reverb.buffer=impulse;
       source.connect(gain);
       gain.connect(reverb);reverb.connect(wet);
-      source.start(0,index*.71%buffer.duration);
+      source.start(0,index*2.71%buffer.duration);
       this.voices.set(zone,{gain,wet,connected:false,lastActive:-Infinity,target:0,wetTarget:profile.wet});
     });
   }

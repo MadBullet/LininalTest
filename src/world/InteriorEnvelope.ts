@@ -24,8 +24,12 @@ const INTERIORS:Record<ZoneId,Interior>={
 export function encloseSpace(layout:SpaceLayout):void {
  const spec=INTERIORS[layout.zone],ox=layout.mx*112,oz=layout.mz*112,voids:Void[]=[];
  const add=(ax:number,bx:number,az:number,bz:number,ceiling:number)=>voids.push({ax:Math.max(-56,ax),bx:Math.min(56,bx),az:Math.max(-56,az),bz:Math.min(56,bz),ceiling});
- for(const e of layout.links){const a=layout.nodes[e.a],b=layout.nodes[e.b],pad=spec.width/2;
-  add(Math.min(a.x,b.x)-ox-pad,Math.max(a.x,b.x)-ox+pad,Math.min(a.z,b.z)-oz-pad,Math.max(a.z,b.z)-oz+pad,Math.max(a.y,b.y)+spec.height);
+ for(const e of layout.links){const a=layout.nodes[e.a],b=layout.nodes[e.b];
+  // Traversal galleries must read as rooms, not identical narrow maze tubes.
+  // Expand negative space only: no floor/bridge can fill the actual jump gap.
+  const traversal=e.action!=='walk';
+  const pad=traversal?Math.max(spec.width/2,layout.zone==='enclosed_portals'?3.4:5.8):spec.width/2;
+  add(Math.min(a.x,b.x)-ox-pad,Math.max(a.x,b.x)-ox+pad,Math.min(a.z,b.z)-oz-pad,Math.max(a.z,b.z)-oz+pad,Math.max(a.y,b.y)+(traversal?Math.max(spec.height,8.5):spec.height));
  }
  // Rooms follow the variant orientation/proportions through nearby route levels.
  for(const [x,z,w,d,h]of spec.rooms){
