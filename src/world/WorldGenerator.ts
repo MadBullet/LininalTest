@@ -178,6 +178,7 @@ export class WorldGenerator {
   private bookThrowCooldown = 0;
   private returnThrows: Array<{delay: number; origin: THREE.Vector3; target: THREE.Vector3}> = [];
   private fragile: Array<{mesh: THREE.Mesh; col: AABBCollider; timer: number; fallen: boolean; homeY: number}> = [];
+  private paperRollGeo = new THREE.CylinderGeometry(.65, .65, 2.8, 14);
   private paperMat = new THREE.MeshStandardMaterial({color: 0xb2aea1, roughness: 0.98, side: THREE.DoubleSide});
   private shadowActive = false;
   private shadowRetreating = false;
@@ -418,6 +419,8 @@ export class WorldGenerator {
   }
 
   private buildEntranceArchitecture(): void {
+    this.entranceReflector?.dispose();
+    this.disposeGroupInstanced(this.entranceGroup);
     this.entranceGroup.clear();
     this.entranceColliders = [];
 
@@ -546,7 +549,7 @@ export class WorldGenerator {
   public evaluateGridCell(gx: number, gz: number): CellSample {
     const c = this.evaluateBaseCell(gx, gz);
     const wx = gx * GRID_PITCH, wz = FIRST_ROW_Z + gz * GRID_PITCH;
-    if (Math.hypot(wx, wz) < 46) return c;
+    if (Math.hypot(wx, wz) < 18 || (gz >= -22 && gz <= 4 && Math.abs(gx) <= 8)) return c;
     const sub = sampleSubSpaceAt(wx, wz, this.seed);
     const lx = ((gx % 16) + 16) % 16 - 8, lz = ((gz % 16) + 16) % 16 - 8;
     if (sub === 'shaft_well' && Math.abs(lx) < 3 && Math.abs(lz) < 3) { c.occupied = false; c.ceilingBottomY = null; }
@@ -556,6 +559,23 @@ export class WorldGenerator {
     if (c.zoneId === 'monolith_collapse') { c.widePlatform = false; c.occupied = gx % 4 === 0 || gz % 5 === 0; c.pierceCeiling = gx % 8 === 0; c.topY = -2 + Math.sin(gz * .3); }
     if (c.zoneId === 'paper_bindery') { c.widePlatform = false; c.occupied = gx % 3 === 0 || gz % 4 === 0; c.pierceCeiling = gx % 9 === 0; c.topY = -1 + Math.floor(lz / 4) * .3; }
     if (c.zoneId === 'reading_amphitheater') { const r = Math.floor(Math.hypot(lx, lz)); c.occupied = r >= 3; c.pierceCeiling = false; c.widePlatform = true; c.topY = -4 + Math.floor(r / 2) * .65; c.ceilingBottomY = 17 + Math.floor(r / 2); }
+    // All zones share one smooth altitude datum. Zone-local heights are relief,
+    // not absolute elevations: the old -1/-4m new zones could border -14m stacks.
+    const datum = this.sampleMacroElevation(gx, gz, Math.hypot(wx, wz - ENTRANCE_FRONT_Z));
+    const relief = c.zoneId === 'monolith_collapse' ? Math.sin(gz * .3) * .5
+      : c.zoneId === 'paper_bindery' ? Math.sin(gz * .12) * .4
+      : c.zoneId === 'reading_amphitheater' ? Math.floor(Math.hypot(lx,lz) / 2) * .32 : clamp((c.topY - datum) * .35, -.75, .75);
+    c.topY = datum + relief;
+    // Feather the preserved entrance cascade into the side stacks rather than
+    // introducing a new cliff where its original stepped profile ends.
+    const cascadeDistance = Math.max(Math.abs(gx) - 8, -22 - gz, gz - 4, 0);
+    if (cascadeDistance > 0 && cascadeDistance < 12) {
+      const edge = this.evaluateBaseCell(clamp(gx, -8, 8), clamp(gz, -22, 4));
+      c.topY = lerp(edge.topY, c.topY, smoothRange(0, 12, cascadeDistance));
+    }
+    // Regular side lanes are crowns of the existing stacks, never bridges.
+    // Preserve all intentional void cells, including the amphitheater's central pit.
+    if (c.occupied && (Math.abs(gx % 6) === 1 || Math.abs(gz % 6) === 1)) c.pierceCeiling = false;
     return c;
   }
 
@@ -1968,6 +1988,7 @@ export class WorldGenerator {
           // Individual BasicMaterial per tube so any tube can flicker OR suddenly click off behind your back!
           const tubeMat = new THREE.MeshBasicMaterial({ color: 0xdcf2ff });
           const tube = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.035, 1.46), tubeMat);
+          tube.userData.ownsMaterial = true;
           tube.position.set(cb.cx, cb.bottomY - 0.055, cb.cz);
           if (cb.orientation === 'X') tube.rotation.y = Math.PI * 0.5;
           group.add(tube);
@@ -2932,7 +2953,12 @@ export class WorldGenerator {
   }
 
   private buildZoneDetails(group: THREE.Group, colliders: AABBCollider[], plaques: SwayingPlaque[], gx0: number, gz0: number): void {
-    const box = (x: number, y: number, z: number, sx: number, sy: number, sz: number, mat: THREE.Material) => {
+    const batches = new Map<THREE.Material, THREE.Mesh[]>();
+    const box = (x: number, y: number, z: number, sx: number, sy: number, sz: number, mat: THREE.Material, solid = false) => {
+      if (solid) {
+        const col: AABBCollider = {minX:x-sx/2,maxX:x+sx/2,minY:y-sy/2,maxY:y+sy/2,minZ:z-sz/2,maxZ:z+sz/2,surface:'wood',climbable:true};
+        colliders.push(col); this.insertColliderIntoGrid(col);
+      }
       const mesh = new THREE.Mesh(this.centerBoxGeo, mat); mesh.position.set(x,y,z); mesh.scale.set(sx,sy,sz); group.add(mesh); return mesh;
     };
     for (let z = 1; z < CHUNK_CELLS; z += 3) for (let x = 1; x < CHUNK_CELLS; x += 3) {
@@ -2941,16 +2967,18 @@ export class WorldGenerator {
       const h = hash2i(gx,gz,this.seed + 945);
       if (c.zoneId === 'paper_bindery' && c.occupied && !c.pierceCeiling) {
         // Giant uncut rolls and suspended drying sheets; no chairs or lit beacons.
-        const roll = new THREE.Mesh(new THREE.CylinderGeometry(.65,.65,2.8,14), this.paperMat);
+        const roll = new THREE.Mesh(this.paperRollGeo, this.paperMat);
         roll.position.set(wx, c.topY + 1.4, wz); group.add(roll);
-        box(wx + 1, c.topY + .3, wz, .7,.6,1.2,this.ironMat);
-        box(wx + 1, c.topY + 1.7, wz, .7,.15,1.2,this.ironMat);
+        const rollCol: AABBCollider = {minX:wx-.65,maxX:wx+.65,minY:c.topY,maxY:c.topY+2.8,minZ:wz-.65,maxZ:wz+.65,surface:'wood',climbable:true};
+        colliders.push(rollCol); this.insertColliderIntoGrid(rollCol);
+        box(wx + 1, c.topY + .3, wz, .7,.6,1.2,this.ironMat,true);
+        box(wx + 1, c.topY + 1.7, wz, .7,.15,1.2,this.ironMat,true);
         const pivot = new THREE.Group(); pivot.position.set(wx,10+h*2,wz); group.add(pivot);
         const sheet = new THREE.Mesh(this.centerBoxGeo,this.paperMat); sheet.position.y=-1.4; sheet.scale.set(1.6,2.8,.018); pivot.add(sheet); plaques.push({pivot,phase:h*6.28});
       }
       if (c.zoneId === 'reading_amphitheater' && c.occupied) {
-        box(wx,c.topY+.78,wz,1.5,.12,.55,this.woodMat);
-        box(wx,c.topY+.4,wz,.12,.8,.4,this.woodMat);
+        box(wx,c.topY+.78,wz,1.5,.12,.55,this.woodMat,true);
+        box(wx,c.topY+.4,wz,.12,.8,.4,this.woodMat,true);
         box(wx,c.topY+1,wz,.035,.4,.035,this.ironMat);
         box(wx,c.topY+1.24,wz,.42,.12,.22,this.ironMat);
       }
@@ -2966,6 +2994,19 @@ export class WorldGenerator {
         colliders.push(col); this.insertColliderIntoGrid(col);
         this.fragile.push({mesh,col,timer:-1,fallen:false,homeY:c.topY});
       }
+    }
+    // Static desk/press/monolith parts share geometry and material: one draw per
+    // material rather than hundreds of individual objects in each loaded area.
+    const dynamic = new Set(this.fragile.map(f => f.mesh));
+    for (const child of [...group.children]) {
+      if (!(child instanceof THREE.Mesh) || child instanceof THREE.InstancedMesh || child.geometry !== this.centerBoxGeo || dynamic.has(child)) continue;
+      const mat = child.material as THREE.Material;
+      const list = batches.get(mat) || []; list.push(child); batches.set(mat,list);
+    }
+    for (const [mat, list] of batches) {
+      const inst = new THREE.InstancedMesh(this.centerBoxGeo, mat, list.length);
+      list.forEach((m,i) => { m.updateMatrix(); inst.setMatrixAt(i,m.matrix); group.remove(m); });
+      inst.instanceMatrix.needsUpdate = true; group.add(inst);
     }
   }
 
@@ -3006,12 +3047,18 @@ export class WorldGenerator {
   }
 
   private disposeGroupInstanced(grp: THREE.Group): void {
+    const shared = new Set<THREE.BufferGeometry>([this.topAlignedBoxGeo, this.bottomAlignedBoxGeo, this.centerBoxGeo, this.paperRollGeo]);
+    const disposed = new Set<THREE.BufferGeometry>();
     grp.traverse((obj) => {
-      if (obj instanceof THREE.InstancedMesh) {
-        obj.dispose();
-      } else if (obj instanceof THREE.Sprite) {
-        obj.material.dispose();
-      }
+      if (obj instanceof THREE.InstancedMesh) obj.dispose();
+      if (obj instanceof THREE.Mesh) {
+        if (!shared.has(obj.geometry) && !disposed.has(obj.geometry)) {
+          obj.geometry.dispose(); disposed.add(obj.geometry);
+        }
+        if (obj.userData.ownsMaterial) {
+          for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) mat.dispose();
+        }
+      } else if (obj instanceof THREE.Sprite) obj.material.dispose();
     });
   }
 

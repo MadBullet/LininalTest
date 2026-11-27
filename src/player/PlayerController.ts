@@ -61,6 +61,7 @@ export class PlayerController {
   public wallrunMode: WallrunMode = 'none';
   private wallrunTimer = 0;
   private wallrunMaxDuration = 1.65;
+  private verticalEntryY = 0;
   private wallNormalX = 0;
   private wallNormalZ = 0;
   private wallTangentX = 0;
@@ -535,7 +536,7 @@ export class PlayerController {
     }
 
     // 7. Airborne Parkour Checks:
-    //    (a) Direct Ledge Mantle ONLY for waist-to-chest ledges (<= +0.92m! Lowered threshold per Mirror's Edge design!)
+    //    (a) Assisted direct mantle for ledges up to +1.10m
     //    (b) Vertical Wallrun (face-on jump at tall wall -> 2-3 steps up -> mantle at peak!)
     //    (c) Horizontal Parabolic Wallrun (angled sprint-jump along tall bookcase wall!)
     if (!this.grounded && this.velocity.y > -15.5) {
@@ -545,7 +546,7 @@ export class PlayerController {
         Math.hypot(this.velocity.x, this.velocity.z) > 1.2;
 
       if (wantsParkour && this.velocity.y < 3.0) {
-        this.tryLedgeMantle(fwdX, fwdZ, 0.92);
+        this.tryLedgeMantle(fwdX, fwdZ, 1.10);
       }
 
       if (!this.isMantling && forwardInput > 0) {
@@ -599,7 +600,8 @@ export class PlayerController {
         this.wallrunMode = 'vertical';
         this.usedVertWallrun = true;
         this.wallrunTimer = 0;
-        this.wallrunMaxDuration = 0.92;
+        this.wallrunMaxDuration = 1.25;
+        this.verticalEntryY = this.feetPos.y;
         this.wallNormalX = nx;
         this.wallNormalZ = nz;
         this.wallStepAccum = 0.75;
@@ -607,7 +609,7 @@ export class PlayerController {
         this.velocity.x = 0;
         this.velocity.z = 0;
         this.wallEntrySpeed = horizSpeed;
-        this.velocity.y = Math.min(Math.max(0, this.velocity.y), horizSpeed);
+        this.velocity.y = clamp(4.4 + horizSpeed * 0.06, 4.4, 4.8);
         this.sound.playWallrunStep(0);
         this.particles.triggerWoodDustBurst(
           new THREE.Vector3(cx, this.feetPos.y + 0.5, cz),
@@ -618,7 +620,7 @@ export class PlayerController {
     }
 
     // B. Check Horizontal Parabolic Wallrun (sprinting/jumping alongside a sheer wall!)
-    if (horizSpeed < 3.35 || this.velocity.y < -4.6 || this.velocity.y > 5.6) return;
+    if (horizSpeed < 2.4 || this.velocity.y < -4.6 || this.velocity.y > 5.6) return;
     // Must be genuinely airborne (at least 0.25m above any floor right under feet)
     if (this.coyoteTimer > 0.04) return;
 
@@ -696,7 +698,7 @@ export class PlayerController {
 
     if (this.wallrunMode === 'vertical') {
       // Vertical Wallrun: strong initial upward surge decelerating under gravity (2-3 steps!)
-      this.velocity.y -= 5.45 * dt;
+      this.velocity.y = Math.max(0, this.velocity.y - 4.6 * dt);
       this.velocity.x = 0;
       this.velocity.z = 0;
 
@@ -708,8 +710,8 @@ export class PlayerController {
 
       this.moveAndCollide(dt, this.standingBodyH);
 
-      // Seamlessly grab the top cornice as soon as hands reach within +0.96m!
-      this.tryLedgeMantle(-this.wallNormalX, -this.wallNormalZ, 0.96);
+      // Assisted grab when the cornice is within +1.15m.
+      this.tryLedgeMantle(-this.wallNormalX, -this.wallNormalZ, 1.15);
       if (this.isMantling) {
         this.wallrunMode = 'none';
         return;
@@ -730,7 +732,7 @@ export class PlayerController {
         return;
       }
 
-      if (this.wallrunTimer >= this.wallrunMaxDuration || this.velocity.y <= 0.15 || forwardInput < 0) {
+      if (this.wallrunTimer >= this.wallrunMaxDuration || this.feetPos.y - this.verticalEntryY >= 2.5 || this.velocity.y <= 0.15 || forwardInput < 0) {
         this.wallrunMode = 'none';
       }
       return;
@@ -738,7 +740,7 @@ export class PlayerController {
 
     // HORIZONTAL PARABOLIC WALLRUN ("по дуге: вверх и потихоньку вниз", up to ~1.88s!)
     const u = clamp(this.wallrunTimer / this.wallrunMaxDuration, 0, 1);
-    const arcSpeed = this.wallEntrySpeed * (1 - u * 0.35);
+    const arcSpeed = Math.min(6.20, this.wallEntrySpeed + this.wallrunTimer * 1.5) * (1 - u * 0.10);
 
     // Parabolic vertical velocity: rises smoothly (+1.92 m/s -> 0 at u~0.38 -> curves down to -2.85 m/s)
     this.velocity.y = lerp(Math.min(1.92, this.wallEntrySpeed * 0.3), -Math.min(2.85, this.wallEntrySpeed * 0.46), Math.pow(u, 0.86));
