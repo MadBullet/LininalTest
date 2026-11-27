@@ -3,7 +3,9 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const code = buildSync({stdin:{contents:`export * as THREE from 'three'; export {WorldGenerator} from './src/world/WorldGenerator'; export {PlayerController} from './src/player/PlayerController'; export {sampleZoneAt, ZONE_PROFILES} from './src/world/ZoneSystem';`,resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text;
 const mod = {exports:{}};
-vm.runInNewContext(code,{module:mod,exports:mod.exports,require,console,Math,performance});
+const windowListeners = new Map();
+const documentListeners = new Map();
+vm.runInNewContext(code,{window:{addEventListener(name,fn){windowListeners.set(name,fn);}},document:{addEventListener(name,fn){documentListeners.set(name,fn);}},module:mod,exports:mod.exports,require,console,Math,performance});
 const {WorldGenerator,PlayerController,sampleZoneAt,ZONE_PROFILES}=mod.exports;
 const THREE=mod.exports.THREE;
 const counts={};
@@ -108,3 +110,38 @@ for(let n=0;n<20;n++) {
  assert.equal(detailsWorld.fragile.length,0);
 }
 console.log('PASS: 20 furniture chunk load/unload cycles leave no live colliders or scene references');
+
+// Native-menu protection must not turn crouch+forward into a swallowed W.
+const inputPlayer=Object.create(PlayerController.prototype);
+Object.assign(inputPlayer,{controlsEnabled:true,keys:new Set(),fallPhase:'none'});
+inputPlayer.bindInputs();
+for (const control of ['ControlLeft','ControlRight']) {
+ windowListeners.get('keydown')({code:control,repeat:false});
+ windowListeners.get('keydown')({code:'KeyW',key:'ц',ctrlKey:true,repeat:false});
+ assert(inputPlayer.keys.has(control)&&inputPlayer.keys.has('KeyW'),'crouch+forward not delivered');
+ windowListeners.get('keyup')({code:'KeyW'});
+ windowListeners.get('keyup')({code:control});
+ assert.equal(inputPlayer.keys.size,0);
+}
+const lightPlayer=Object.create(PlayerController.prototype);
+Object.assign(lightPlayer,{
+ camera:new THREE.PerspectiveCamera(),flashlightSpot:new THREE.SpotLight(),flashlightBounce:new THREE.PointLight(),
+ flashlightTarget:new THREE.Object3D(),flashlightCone:new THREE.Object3D(),
+ flashLagYaw:0,flashLagPitch:0,yaw:0,pitch:0,focusHeld:false,focusAmount:0,fallPhase:'none',grounded:false,
+ sound:{playFlashlight(){},setFlashlightAnomalyBuzz(){}},world:{getAnomalyIntensity(){return 0;}}
+});
+lightPlayer.toggleFlashlight(true);
+assert.equal(lightPlayer.flashlightSpot.intensity,46.5);
+assert.equal(lightPlayer.flashlightBounce.intensity,1.8);
+lightPlayer.updateFlashlightTransform(1/60);
+assert.equal(lightPlayer.flashlightSpot.intensity,46.5,'per-frame update reverted increased brightness');
+lightPlayer.focusHeld=true;
+lightPlayer.updateFlashlightTransform(10);
+assert.equal(lightPlayer.flashlightSpot.intensity,90);
+assert.equal(lightPlayer.flashlightSpot.distance,105);
+lightPlayer.toggleFlashlight(false);
+lightPlayer.updateFlashlightTransform(1/60);
+assert.equal(lightPlayer.flashlightSpot.intensity,0);
+assert.equal(lightPlayer.flashlightBounce.intensity,0);
+assert.equal(lightPlayer.flashlightCone.visible,false);
+console.log('PASS: left/right Ctrl+W game input; wide/focus/bounce brightness and full off state');

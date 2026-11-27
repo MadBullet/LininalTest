@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -27,6 +27,14 @@ function createWindow() {
   });
   // Retain a strong reference for the full lifetime of the native window.
   mainWindow = win;
+  // autoHideMenuBar only hides the default menu; its Ctrl+W accelerator
+  // still closes the window. Remove it rather than swallowing W in game input.
+  win.removeMenu();
+  win.webContents.on('before-input-event', (_event, input) => {
+    const isW = input.code === 'KeyW' || String(input.key).toLowerCase() === 'w';
+    win.webContents.setIgnoreMenuShortcuts(Boolean((input.control || input.meta) && isW));
+    // Do not preventDefault here: crouch + forward must reach the renderer.
+  });
   win.on('closed', () => { if (mainWindow === win) mainWindow = null; });
   win.webContents.on('render-process-gone', async (_event, details) => {
     log('render-process-gone', details);
@@ -51,6 +59,7 @@ ipcMain.on('game-diagnostic', (event, payload) => {
 app.on('child-process-gone', (_event, details) => log('child-process-gone', details));
 app.whenReady().then(() => {
   log('startup', {version: app.getVersion(), platform: process.platform});
+  Menu.setApplicationMenu(null);
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

@@ -9,6 +9,10 @@ import { AtmosphereUniforms } from '../graphics/AtmosphereShader';
 import { clamp, lerp } from '../math/SeededRandom';
 
 export type FallPhase = 'none' | 'plunging_chasm' | 'emerging_ceiling' | 'dead';
+const FLASHLIGHT_WIDE_INTENSITY = 46.5;
+const FLASHLIGHT_FOCUS_INTENSITY = 90;
+const FLASHLIGHT_BOUNCE_INTENSITY = 1.8;
+
 export type WallrunMode = 'none' | 'horizontal' | 'vertical';
 
 export interface RunStats {
@@ -242,8 +246,8 @@ export class PlayerController {
   public toggleFlashlight(forceState?: boolean): void {
     if (this.fallPhase === 'dead') return;
     this.flashlightOn = forceState !== undefined ? forceState : !this.flashlightOn;
-    this.flashlightSpot.intensity = this.flashlightOn ? 15.5 : 0;
-    this.flashlightBounce.intensity = this.flashlightOn ? 0.90 : 0;
+    this.flashlightSpot.intensity = this.flashlightOn ? FLASHLIGHT_WIDE_INTENSITY : 0;
+    this.flashlightBounce.intensity = this.flashlightOn ? FLASHLIGHT_BOUNCE_INTENSITY : 0;
     this.flashlightCone.visible = this.flashlightOn;
     this.sound.playFlashlight(this.flashlightOn);
   }
@@ -1164,7 +1168,7 @@ export class PlayerController {
     this.sound.setFlashlightAnomalyBuzz(this.flashlightOn ? anomaly : 0);
     this.flashlightSpot.angle = lerp(0.56, 0.13, this.focusAmount);
     this.flashlightSpot.distance = lerp(48, 105, this.focusAmount);
-    this.flashlightSpot.intensity = this.flashlightOn ? lerp(15.5, 36, this.focusAmount) * (1 - anomaly * (0.15 + Math.random() * 0.22)) : 0;
+    this.flashlightSpot.intensity = this.flashlightOn ? lerp(FLASHLIGHT_WIDE_INTENSITY, FLASHLIGHT_FOCUS_INTENSITY, this.focusAmount) * (1 - anomaly * (0.15 + Math.random() * 0.22)) : 0;
     this.flashlightCone.scale.set(1 - this.focusAmount * 0.72, 1, 1 - this.focusAmount * 0.72);
     if (this.grounded) this.world.stepOnFragileLedge(this.feetPos);
     if (!this.flashlightOn) return;
