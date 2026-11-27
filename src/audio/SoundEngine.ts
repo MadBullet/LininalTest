@@ -9,6 +9,7 @@ export class SoundEngine {
   private reverbGain!: GainNode;
   private dryGain!: GainNode;
   private noiseBuffer!: AudioBuffer;
+  private vocalSatCurve!: Float32Array<ArrayBuffer>;
 
   // Dynamic continuous layers
   private abyssWindGain: GainNode | null = null;
@@ -18,21 +19,28 @@ export class SoundEngine {
   private dissonanceFilter: BiquadFilterNode | null = null;
   private fluorescentGain: GainNode | null = null;
   private latticeAirGain: GainNode | null = null;
+  private filamentBuzzGain: GainNode | null = null;
 
   private initialized = false;
   private muted = false;
   private volume = 0.82;
 
   // Acoustic directors
-  private distantEventTimer = 9.0;
-  private presenceCooldown = 8.5;
+  private distantEventTimer = 10.0;
+  private presenceCooldown = 9.0;
+  // Rare distant female scream: once every ~4 to 7 minutes (240s - 420s)
+  private rareScreamTimer = 240 + Math.random() * 180;
   private stillnessTimer = 0.0;
   private whooshAccum = 0.0;
   private activePhantomTimer: number | null = null;
   private activePageFlipTimer: number | null = null;
   private playerMovingFlag = false;
   private flashlightOnFlag = false;
+
+  // Strictly the 3 regular presence categories (6 whispers + 6 footsteps + 6 book rustles = 18 cues)
   private presenceDeck: number[] = [];
+  // Shuffled 6-variant deck for the rare distant female scream
+  private screamDeck: number[] = [];
 
   public init(): void {
     if (this.initialized) {
@@ -66,12 +74,13 @@ export class SoundEngine {
     this.dryGain.connect(this.masterGain);
 
     this.reverbGain = this.ctx.createGain();
-    this.reverbGain.gain.value = 0.54;
-    this.reverbNode = this.createCathedralReverb(4.1);
+    this.reverbGain.gain.value = 0.56;
+    this.reverbNode = this.createCathedralReverb(4.6);
     this.reverbNode.connect(this.reverbGain);
     this.reverbGain.connect(this.masterGain);
 
     this.noiseBuffer = this.createPinkBrownNoiseBuffer(4.5);
+    this.vocalSatCurve = this.createVocalSaturationCurve();
     this.setupContinuousAmbience();
 
     this.initialized = true;
@@ -96,6 +105,17 @@ export class SoundEngine {
 
   public getVolume(): number {
     return this.volume;
+  }
+
+  private createVocalSaturationCurve(): Float32Array<ArrayBuffer> {
+    const samples = 512;
+    const buf = new ArrayBuffer(samples * 4);
+    const curve = new Float32Array(buf);
+    for (let i = 0; i < samples; i++) {
+      const x = (i * 2) / samples - 1;
+      curve[i] = Math.tanh(x * 2.65) * 0.92;
+    }
+    return curve;
   }
 
   private createPinkBrownNoiseBuffer(seconds: number): AudioBuffer {
@@ -134,7 +154,7 @@ export class SoundEngine {
       let lp = 0;
       for (let i = 0; i < len; i++) {
         const t = i / rate;
-        const env = Math.pow(1 - t / duration, 2.65) * Math.exp(-t * 1.05);
+        const env = Math.pow(1 - t / duration, 2.55) * Math.exp(-t * 0.98);
         const white = Math.random() * 2 - 1;
         const damp = clamp(0.16 + 0.52 * Math.exp(-t * 1.7), 0.07, 0.72);
         lp = lp + damp * (white - lp);
@@ -157,7 +177,7 @@ export class SoundEngine {
     const ctx = this.ctx!;
     const now = ctx.currentTime;
 
-    // 1. Deep architectural sub-drone (A0/A1 27.5Hz + 55Hz + dark fifth 82.4Hz)
+    // 1. Deep architectural sub-drone
     this.droneGain = ctx.createGain();
     this.droneGain.gain.setValueAtTime(0.001, now);
     this.droneGain.gain.exponentialRampToValueAtTime(0.15, now + 2.5);
@@ -190,7 +210,7 @@ export class SoundEngine {
     droneFilter.connect(this.droneGain);
     this.droneGain.connect(this.dryGain);
 
-    // 2. Ominous Uncanny Dissonance Layer (tritone Eb2 77.78Hz + minor ninth Bb2 116.54Hz + slow pitch drift)
+    // 2. Ominous Uncanny Dissonance Layer
     this.dissonanceGain = ctx.createGain();
     this.dissonanceGain.gain.value = 0.025;
 
@@ -221,7 +241,7 @@ export class SoundEngine {
     this.dissonanceGain.connect(this.reverbNode);
     this.dissonanceGain.connect(this.dryGain);
 
-    // 3. Cold Fluorescent 100Hz/200Hz Ballast Hum Layer (for Zone V & flickering tubes!)
+    // 3. Cold Fluorescent 100Hz/200Hz Ballast Hum Layer
     this.fluorescentGain = ctx.createGain();
     this.fluorescentGain.gain.value = 0.0;
     const humBp = ctx.createBiquadFilter();
@@ -241,10 +261,10 @@ export class SoundEngine {
     humBp.connect(this.fluorescentGain);
     this.fluorescentGain.connect(this.dryGain);
 
-    // 4. Eerie High Glassy Lattice Draft (for Zone III pale sky trusses & Zone IV high gorges!)
+    // 4. High Glassy Lattice Draft
     this.latticeAirGain = ctx.createGain();
     this.latticeAirGain.gain.value = 0.008;
-    const latSrc = this.ctx!.createBufferSource();
+    const latSrc = ctx.createBufferSource();
     latSrc.buffer = this.noiseBuffer;
     latSrc.loop = true;
     const latBp = ctx.createBiquadFilter();
@@ -274,6 +294,32 @@ export class SoundEngine {
     this.abyssWindGain.connect(this.dryGain);
     this.abyssWindGain.connect(this.reverbNode);
     windSrc.start();
+
+    // 6. Subtle Analog Flashlight Filament Buzz (audible only when distorting near an anomaly!)
+    this.filamentBuzzGain = ctx.createGain();
+    this.filamentBuzzGain.gain.value = 0.0;
+    const buzzBp = ctx.createBiquadFilter();
+    buzzBp.type = 'bandpass';
+    buzzBp.frequency.value = 1680;
+    buzzBp.Q.value = 4.2;
+    [136, 412, 1740].forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      osc.type = idx === 2 ? 'sine' : 'sawtooth';
+      osc.frequency.value = f;
+      const g = ctx.createGain();
+      g.gain.value = idx === 2 ? 0.022 : 0.045;
+      osc.connect(g);
+      g.connect(buzzBp);
+      osc.start();
+    });
+    buzzBp.connect(this.filamentBuzzGain);
+    this.filamentBuzzGain.connect(this.dryGain);
+  }
+
+  public setFlashlightAnomalyBuzz(intensity: number): void {
+    if (!this.initialized || !this.ctx || !this.filamentBuzzGain) return;
+    const target = clamp(intensity, 0, 1) * 0.24;
+    this.filamentBuzzGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.05);
   }
 
   public setZoneAudioMood(
@@ -285,8 +331,6 @@ export class SoundEngine {
   ): void {
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
-
-    // Seam glitches spike eerie dissonance subtly!
     const effDiss = clamp(dissonance + seamIntensity * 0.35, 0, 1);
 
     if (this.droneGain) {
@@ -340,7 +384,6 @@ export class SoundEngine {
       this.abyssWindFilter.frequency.setTargetAtTime(targetWindFreq, now, 0.08);
     }
 
-    // Passing shelf Doppler whooshes during freefall
     if (isFallingInAbyss && fallSpeed > 9.0) {
       this.whooshAccum += dt * clamp(fallSpeed * 0.24, 1.8, 7.5);
       if (this.whooshAccum >= 1.0) {
@@ -353,26 +396,34 @@ export class SoundEngine {
 
     if (isFallingInAbyss) return;
 
-    // 1. Distant ominous library echoes (creaks, falling books, deep structural groans)
+    // 1. Distant ambient structural echoes
     this.distantEventTimer -= dt;
     if (this.distantEventTimer <= 0) {
-      this.distantEventTimer = 9 + Math.random() * 13;
+      this.distantEventTimer = 11 + Math.random() * 14;
       this.playDistantLibraryEcho();
     }
 
-    // 2. "Unseen Presence" Director: 12 diverse shuffled cues ("ты здесь не один" without cheap jumpscares!)
-    const paceBoost = (flashlightOn ? 1.0 : 1.32) * (this.stillnessTimer > 1.8 ? 1.28 : 1.0);
+    // 2. Strictly filtered Unseen Presence pool:
+    //    ONLY Whispers (6 variants), Footstep rustles (6 variants), and Book rustles (6 variants)
+    const paceBoost = (flashlightOn ? 1.0 : 1.28) * (this.stillnessTimer > 1.8 ? 1.25 : 1.0);
     this.presenceCooldown -= dt * paceBoost;
-
     if (this.presenceCooldown <= 0) {
-      this.presenceCooldown = 10.5 + Math.random() * 11.5;
+      this.presenceCooldown = 11.0 + Math.random() * 12.0;
       this.triggerNextShuffledPresenceEvent();
+    }
+
+    // 3. Extremely rare event: Distant Female Scream (6 variants, once every ~4 to 7 minutes!)
+    this.rareScreamTimer -= dt;
+    if (this.rareScreamTimer <= 0) {
+      this.rareScreamTimer = 240 + Math.random() * 180; // 4.0 – 7.0 minutes cooldown
+      this.triggerNextRareFemaleScream();
     }
   }
 
   private drawFromPresenceDeck(): number {
     if (this.presenceDeck.length === 0) {
-      this.presenceDeck = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+      // 0..5 = Whispers (6 variants), 6..11 = Footstep rustles (6 variants), 12..17 = Book rustles (6 variants)
+      this.presenceDeck = Array.from({ length: 18 }, (_, i) => i);
       for (let i = this.presenceDeck.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         const tmp = this.presenceDeck[i];
@@ -385,44 +436,656 @@ export class SoundEngine {
 
   private triggerNextShuffledPresenceEvent(): void {
     const cue = this.drawFromPresenceDeck();
-    const randSide = (Math.random() < 0.5 ? -1 : 1) * (0.42 + Math.random() * 0.52);
+    const randSide = (Math.random() < 0.5 ? -1 : 1) * (0.44 + Math.random() * 0.50);
 
-    switch (cue) {
-      case 0:
-        this.triggerPhantomAisleFootsteps();
+    if (cue < 6) {
+      this.playWhisperVariant(cue, randSide);
+    } else if (cue < 12) {
+      this.playFootstepRustleVariant(cue - 6, randSide);
+    } else {
+      this.playBookRustleVariant(cue - 12, randSide);
+    }
+  }
+
+  public triggerNextRareFemaleScream(): void {
+    if (this.screamDeck.length === 0) {
+      this.screamDeck = [0, 1, 2, 3, 4, 5];
+      for (let i = this.screamDeck.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = this.screamDeck[i];
+        this.screamDeck[i] = this.screamDeck[j];
+        this.screamDeck[j] = tmp;
+      }
+    }
+    const variant = this.screamDeck.pop()!;
+    const panSide = (Math.random() < 0.5 ? -1 : 1) * (0.38 + Math.random() * 0.56);
+    this.playDistantFemaleScreamVariant(variant, panSide);
+  }
+
+  // ============================================================================
+  // CATEGORY 1: WHISPERS BEHIND A CORNER (6 DISTINCT VARIANTS)
+  // ============================================================================
+  public playWhisperVariant(variant: number, panVal: number): void {
+    if (!this.initialized || !this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const createCornerBus = (p: number, dryAmt: number) => {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 3300; // Muffled around a wooden corner
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = clamp(p, -1, 1);
+      lp.connect(pan);
+      pan.connect(this.reverbNode);
+      const dry = ctx.createGain();
+      dry.gain.value = dryAmt;
+      pan.connect(dry);
+      dry.connect(this.dryGain);
+      return lp;
+    };
+
+    const spawnSyllable = (
+      dest: AudioNode,
+      t: number,
+      dur: number,
+      f1Start: number,
+      f1End: number,
+      f2Start: number,
+      f2End: number,
+      peakGain: number
+    ) => {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+
+      // Aspirated throat formant F1 + sibilant consonant formant F2
+      const bp1 = ctx.createBiquadFilter();
+      bp1.type = 'bandpass';
+      bp1.frequency.setValueAtTime(f1Start, t);
+      bp1.frequency.linearRampToValueAtTime(f1End, t + dur);
+      bp1.Q.value = 4.6;
+
+      const bp2 = ctx.createBiquadFilter();
+      bp2.type = 'bandpass';
+      bp2.frequency.setValueAtTime(f2Start, t);
+      bp2.frequency.linearRampToValueAtTime(f2End, t + dur);
+      bp2.Q.value = 6.8;
+
+      const g1 = ctx.createGain();
+      g1.gain.value = 0.65;
+      const g2 = ctx.createGain();
+      g2.gain.value = 0.85;
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0005, t);
+      env.gain.linearRampToValueAtTime(peakGain, t + dur * 0.28);
+      env.gain.exponentialRampToValueAtTime(0.0005, t + dur);
+
+      src.connect(bp1);
+      src.connect(bp2);
+      bp1.connect(g1);
+      bp2.connect(g2);
+      g1.connect(env);
+      g2.connect(env);
+      env.connect(dest);
+      src.start(t, Math.random() * 2.4, dur + 0.03);
+    };
+
+    switch (variant % 6) {
+      case 0: {
+        // Variant 0: Frantic rapid 5-syllable whispered phrase behind a row
+        const bus = createCornerBus(panVal, 0.44);
+        const offsets = [0.0, 0.16, 0.31, 0.50, 0.68];
+        offsets.forEach((off, i) => {
+          spawnSyllable(
+            bus,
+            now + off,
+            0.17,
+            640 + (i % 3) * 140,
+            560 + ((i + 1) % 3) * 110,
+            2100 + (i % 2) * 680,
+            2650 - (i % 3) * 320,
+            0.095 - i * 0.01
+          );
+        });
         break;
-      case 1:
+      }
+      case 1: {
+        // Variant 1: Slow drawn-out breathy warning murmur ("шшш-ааа...")
+        const bus = createCornerBus(panVal, 0.48);
+        spawnSyllable(bus, now, 0.62, 760, 520, 2950, 1850, 0.082);
+        spawnSyllable(bus, now + 0.58, 0.92, 540, 410, 1780, 1320, 0.068);
+        break;
+      }
+      case 2: {
+        // Variant 2: Two distinct voices whispering back-and-forth across corners
+        const busA = createCornerBus(panVal, 0.42);
+        const busB = createCornerBus(-panVal * 0.78, 0.35);
+        spawnSyllable(busA, now, 0.22, 680, 790, 2350, 2800, 0.085);
+        spawnSyllable(busA, now + 0.24, 0.26, 750, 580, 2600, 1950, 0.075);
+        spawnSyllable(busB, now + 0.68, 0.20, 880, 960, 3100, 2550, 0.072);
+        spawnSyllable(busB, now + 0.90, 0.28, 920, 690, 2750, 2100, 0.068);
+        spawnSyllable(busB, now + 1.20, 0.24, 710, 560, 2200, 1750, 0.055);
+        break;
+      }
+      case 3: {
+        // Variant 3: Obsessive rhythmic 4-beat whispered counting cadence
+        const bus = createCornerBus(panVal, 0.40);
+        [0.0, 0.34, 0.68, 1.02].forEach((off, idx) => {
+          spawnSyllable(
+            bus,
+            now + off,
+            0.22,
+            610 + idx * 45,
+            530,
+            1950 + (idx % 2) * 540,
+            2450,
+            0.080 - idx * 0.008
+          );
+        });
+        break;
+      }
+      case 4: {
+        // Variant 4: Close urgent 2-syllable hiss-whisper right around the shelf end, cutting off sharply
+        const bus = createCornerBus(clamp(panVal * 1.15, -0.95, 0.95), 0.58);
+        spawnSyllable(bus, now, 0.14, 820, 920, 3250, 2900, 0.105);
+        spawnSyllable(bus, now + 0.15, 0.13, 890, 640, 2750, 2100, 0.095);
+        break;
+      }
+      default: {
+        // Variant 5: Receding drifting chorus-like whisper fading down an aisle
+        const bus = createCornerBus(panVal, 0.30);
+        [0.0, 0.22, 0.48, 0.78, 1.12].forEach((off, idx) => {
+          const att = Math.pow(0.76, idx);
+          spawnSyllable(
+            bus,
+            now + off,
+            0.34,
+            720 - idx * 35,
+            510 - idx * 25,
+            2450 - idx * 180,
+            1750 - idx * 120,
+            0.082 * att
+          );
+        });
+        break;
+      }
+    }
+  }
+
+  // ============================================================================
+  // CATEGORY 2: FOOTSTEP RUSTLES (6 DISTINCT VARIANTS)
+  // ============================================================================
+  public playFootstepRustleVariant(variant: number, panVal: number): void {
+    if (!this.initialized || !this.ctx) return;
+
+    switch (variant % 6) {
+      case 0: {
+        // Variant 0: Slow dragging shuffle steps behind an adjacent bookcase
+        const total = 4;
+        let idx = 0;
+        const tick = () => {
+          if (!this.ctx || idx >= total) return;
+          const ctx = this.ctx;
+          const now = ctx.currentTime;
+          const pan = ctx.createStereoPanner();
+          pan.pan.value = clamp(panVal + (idx - 1.5) * 0.08, -1, 1);
+          pan.connect(this.reverbNode);
+          const dry = ctx.createGain();
+          dry.gain.value = 0.36;
+          pan.connect(dry);
+          dry.connect(this.dryGain);
+
+          // Sole/cloth drag rustle + dull thump
+          const src = ctx.createBufferSource();
+          src.buffer = this.noiseBuffer;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(680, now);
+          bp.frequency.linearRampToValueAtTime(980, now + 0.26);
+          bp.Q.value = 2.6;
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.001, now);
+          g.gain.linearRampToValueAtTime(0.078, now + 0.08);
+          g.gain.exponentialRampToValueAtTime(0.0008, now + 0.32);
+          src.connect(bp);
+          bp.connect(g);
+          g.connect(pan);
+          src.start(now, Math.random() * 2.0, 0.35);
+
+          this.playSingleDistantPhantomStep(panVal, 0.78);
+          idx++;
+          window.setTimeout(tick, 790 + Math.random() * 160);
+        };
+        tick();
+        break;
+      }
+      case 1: {
+        // Variant 1: Hurried overhead footsteps across ceiling shelves
         this.triggerCeilingFootstepsOverhead();
         break;
+      }
+      case 2: {
+        // Variant 2: Hesitant stalking steps in parallel aisle that freeze if player runs
+        this.triggerPhantomAisleFootsteps();
+        break;
+      }
+      case 3: {
+        // Variant 3: Rapid receding scurrying steps fading into darkness
+        const total = 7;
+        let idx = 0;
+        const tick = () => {
+          if (!this.ctx || idx >= total) return;
+          const atten = Math.pow(0.74, idx);
+          this.playSingleDistantPhantomStep(panVal * (1 - idx * 0.06), atten * 1.05);
+          idx++;
+          window.setTimeout(tick, 205 + idx * 18);
+        };
+        tick();
+        break;
+      }
+      case 4: {
+        // Variant 4: Soft bare/cloth weight-shift steps right around a nearby corner with board creak
+        const ctx = this.ctx;
+        const now = ctx.currentTime;
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = clamp(panVal, -1, 1);
+        pan.connect(this.reverbNode);
+        const dry = ctx.createGain();
+        dry.gain.value = 0.48;
+        pan.connect(dry);
+        dry.connect(this.dryGain);
+
+        [0.0, 0.46, 0.98].forEach((off, i) => {
+          const t = now + off;
+          const src = ctx.createBufferSource();
+          src.buffer = this.noiseBuffer;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.value = 820 + i * 140;
+          bp.Q.value = 2.2;
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.001, t);
+          g.gain.linearRampToValueAtTime(0.072, t + 0.045);
+          g.gain.exponentialRampToValueAtTime(0.0008, t + 0.19);
+          src.connect(bp);
+          bp.connect(g);
+          g.connect(pan);
+          src.start(t, Math.random() * 2.0, 0.22);
+        });
+
+        // Subtle old floorboard creak on 2nd step
+        const creak = ctx.createOscillator();
+        creak.type = 'sawtooth';
+        creak.frequency.setValueAtTime(265, now + 0.48);
+        creak.frequency.linearRampToValueAtTime(212, now + 0.76);
+        const cf = ctx.createBiquadFilter();
+        cf.type = 'bandpass';
+        cf.frequency.value = 540;
+        cf.Q.value = 6.5;
+        const cg = ctx.createGain();
+        cg.gain.setValueAtTime(0.0005, now + 0.48);
+        cg.gain.linearRampToValueAtTime(0.036, now + 0.56);
+        cg.gain.exponentialRampToValueAtTime(0.0005, now + 0.78);
+        creak.connect(cf);
+        cf.connect(cg);
+        cg.connect(pan);
+        creak.start(now + 0.48);
+        creak.stop(now + 0.80);
+        break;
+      }
+      default: {
+        // Variant 5: Measured deep resonant steps from a lower tier below
+        const ctx = this.ctx;
+        const now = ctx.currentTime;
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = clamp(panVal * 0.7, -1, 1);
+        pan.connect(this.reverbNode);
+        const dry = ctx.createGain();
+        dry.gain.value = 0.18;
+        pan.connect(dry);
+        dry.connect(this.dryGain);
+
+        [0.0, 0.64, 1.30, 1.98].forEach((off, idx) => {
+          const t = now + off;
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(78 + (idx % 2) * 8, t);
+          osc.frequency.exponentialRampToValueAtTime(34, t + 0.18);
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.11 * Math.pow(0.88, idx), t);
+          g.gain.exponentialRampToValueAtTime(0.0008, t + 0.21);
+          osc.connect(g);
+          g.connect(pan);
+          osc.start(t);
+          osc.stop(t + 0.23);
+        });
+        break;
+      }
+    }
+  }
+
+  // ============================================================================
+  // CATEGORY 3: BOOK & PAGE RUSTLES (6 DISTINCT VARIANTS)
+  // ============================================================================
+  public playBookRustleVariant(variant: number, panVal: number): void {
+    if (!this.initialized || !this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    switch (variant % 6) {
+      case 0: {
+        // Variant 0: Slow deliberate turning of 3 heavy archival pages
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = clamp(panVal, -1, 1);
+        pan.connect(this.reverbNode);
+        const dry = ctx.createGain();
+        dry.gain.value = 0.50;
+        pan.connect(dry);
+        dry.connect(this.dryGain);
+
+        [0.0, 0.58, 1.22].forEach((off, idx) => {
+          const t = now + off;
+          const src = ctx.createBufferSource();
+          src.buffer = this.noiseBuffer;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(1350 + idx * 180, t);
+          bp.frequency.linearRampToValueAtTime(2650, t + 0.14);
+          bp.frequency.linearRampToValueAtTime(980, t + 0.34);
+          bp.Q.value = 2.1;
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.0008, t);
+          g.gain.linearRampToValueAtTime(0.088, t + 0.06);
+          g.gain.exponentialRampToValueAtTime(0.0008, t + 0.36);
+          src.connect(bp);
+          bp.connect(g);
+          g.connect(pan);
+          src.start(t, Math.random() * 2.0, 0.38);
+        });
+        break;
+      }
+      case 1: {
+        // Variant 1: Nervous rapid thumb-riffle through pages (stops if flashlight turns on!)
+        this.triggerRapidPageFlipping(panVal);
+        break;
+      }
+      case 2: {
+        // Variant 2: Tight book spine pulled from shelf and pushed back in
+        this.playBookPulledAndReturned(panVal);
+        break;
+      }
+      case 3: {
+        // Variant 3: Cascade of loose paper leaves fluttering down into a chasm
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = clamp(panVal, -1, 1);
+        pan.connect(this.reverbNode);
+        const dry = ctx.createGain();
+        dry.gain.value = 0.38;
+        pan.connect(dry);
+        dry.connect(this.dryGain);
+
+        for (let i = 0; i < 8; i++) {
+          const t = now + i * (0.09 + Math.random() * 0.04);
+          const src = ctx.createBufferSource();
+          src.buffer = this.noiseBuffer;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(2200 + (i % 3) * 420, t);
+          bp.frequency.exponentialRampToValueAtTime(1150, t + 0.12);
+          bp.Q.value = 2.4;
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.0006, t);
+          g.gain.linearRampToValueAtTime(0.075 * Math.pow(0.86, i), t + 0.025);
+          g.gain.exponentialRampToValueAtTime(0.0006, t + 0.14);
+          src.connect(bp);
+          bp.connect(g);
+          g.connect(pan);
+          src.start(t, Math.random() * 2.4, 0.16);
+        }
+        break;
+      }
+      case 4: {
+        // Variant 4: Heavy hardcover tome snapped shut in the dark + brief page puff
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = clamp(panVal, -1, 1);
+        pan.connect(this.reverbNode);
+        const dry = ctx.createGain();
+        dry.gain.value = 0.42;
+        pan.connect(dry);
+        dry.connect(this.dryGain);
+
+        const puff = ctx.createBufferSource();
+        puff.buffer = this.noiseBuffer;
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(1950, now);
+        bp.frequency.exponentialRampToValueAtTime(720, now + 0.14);
+        bp.Q.value = 1.8;
+        const pg = ctx.createGain();
+        pg.gain.setValueAtTime(0.001, now);
+        pg.gain.linearRampToValueAtTime(0.11, now + 0.02);
+        pg.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+        puff.connect(bp);
+        bp.connect(pg);
+        pg.connect(pan);
+        puff.start(now, Math.random() * 2.0, 0.18);
+
+        const osc = ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(142, now + 0.02);
+        osc.frequency.exponentialRampToValueAtTime(48, now + 0.13);
+        const og = ctx.createGain();
+        og.gain.setValueAtTime(0.15, now + 0.02);
+        og.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+        osc.connect(og);
+        og.connect(pan);
+        osc.start(now + 0.02);
+        osc.stop(now + 0.16);
+        break;
+      }
+      default: {
+        // Variant 5: Fingers / sleeve trailing across a row of book spines
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = clamp(panVal, -1, 1);
+        pan.connect(this.reverbNode);
+        const dry = ctx.createGain();
+        dry.gain.value = 0.46;
+        pan.connect(dry);
+        dry.connect(this.dryGain);
+
+        for (let i = 0; i < 6; i++) {
+          const t = now + i * 0.135;
+          const src = ctx.createBufferSource();
+          src.buffer = this.noiseBuffer;
+          const bp = ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.value = 1080 + (i % 3) * 210;
+          bp.Q.value = 3.0;
+          const g = ctx.createGain();
+          g.gain.setValueAtTime(0.0008, t);
+          g.gain.linearRampToValueAtTime(0.068, t + 0.03);
+          g.gain.exponentialRampToValueAtTime(0.0008, t + 0.11);
+          src.connect(bp);
+          bp.connect(g);
+          g.connect(pan);
+          src.start(t, Math.random() * 2.0, 0.13);
+        }
+        break;
+      }
+    }
+  }
+
+  // ============================================================================
+  // CATEGORY 4: EXTREMELY RARE DISTANT FEMALE SCREAM (6 DISTINCT VARIANTS)
+  // Synthesized via glottal harmonics + vocal-cord jitter + female open-throat
+  // formant bank (F1/F2/F3) + air absorption + multi-canyon stereo slapback echo.
+  // ============================================================================
+  public playDistantFemaleScreamVariant(variant: number, panVal: number): void {
+    if (!this.initialized || !this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const triggerVocalBurst = (
+      startT: number,
+      dur: number,
+      f0Start: number,
+      f0Peak: number,
+      f0End: number,
+      peakGain: number,
+      distCutoff: number,
+      panPos: number
+    ) => {
+      // Distance air-absorption filter + stereo placement + canyon slapback echo
+      const distLp = ctx.createBiquadFilter();
+      distLp.type = 'lowpass';
+      distLp.frequency.setValueAtTime(distCutoff, startT);
+      distLp.frequency.exponentialRampToValueAtTime(Math.max(680, distCutoff * 0.62), startT + dur);
+
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = clamp(panPos, -1, 1);
+      distLp.connect(pan);
+
+      // Far-away acoustic balance: tiny dry signal, deep cathedral chasm reverb + opposite-wall echo!
+      const drySend = ctx.createGain();
+      drySend.gain.value = 0.11;
+      pan.connect(drySend);
+      drySend.connect(this.dryGain);
+      pan.connect(this.reverbNode);
+
+      const echoDelay = ctx.createDelay(1.2);
+      echoDelay.delayTime.value = 0.44;
+      const echoLp = ctx.createBiquadFilter();
+      echoLp.type = 'lowpass';
+      echoLp.frequency.value = 1150;
+      const echoPan = ctx.createStereoPanner();
+      echoPan.pan.value = clamp(-panPos * 0.72, -1, 1);
+      const echoGain = ctx.createGain();
+      echoGain.gain.value = 0.36;
+      distLp.connect(echoDelay);
+      echoDelay.connect(echoLp);
+      echoLp.connect(echoPan);
+      echoPan.connect(echoGain);
+      echoGain.connect(this.reverbNode);
+
+      // Glottal source (sawtooth + detuned harmonic + vocal roughness LFO + waveshaper)
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      osc1.type = 'sawtooth';
+      osc2.type = 'triangle';
+
+      osc1.frequency.setValueAtTime(f0Start, startT);
+      osc1.frequency.exponentialRampToValueAtTime(f0Peak, startT + dur * 0.24);
+      osc1.frequency.exponentialRampToValueAtTime(f0End, startT + dur);
+
+      osc2.frequency.setValueAtTime(f0Start * 1.006, startT);
+      osc2.frequency.exponentialRampToValueAtTime(f0Peak * 1.005, startT + dur * 0.24);
+      osc2.frequency.exponentialRampToValueAtTime(f0End * 0.996, startT + dur);
+
+      // Human vocal jitter + scream tension vibrato
+      const vib = ctx.createOscillator();
+      vib.frequency.value = 6.4 + Math.random() * 1.4;
+      const vibG = ctx.createGain();
+      vibG.gain.value = 14;
+      vib.connect(vibG);
+      vibG.connect(osc1.frequency);
+      vibG.connect(osc2.frequency);
+
+      const rough = ctx.createOscillator();
+      rough.frequency.value = 29 + Math.random() * 7;
+      const roughG = ctx.createGain();
+      roughG.gain.value = 9.5;
+      rough.connect(roughG);
+      roughG.connect(osc1.frequency);
+
+      // High-pressure vocal breath turbulence
+      const breath = ctx.createBufferSource();
+      breath.buffer = this.noiseBuffer;
+      const breathHp = ctx.createBiquadFilter();
+      breathHp.type = 'highpass';
+      breathHp.frequency.value = 1350;
+      const breathG = ctx.createGain();
+      breathG.gain.value = 0.52;
+      breath.connect(breathHp);
+      breathHp.connect(breathG);
+
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = this.vocalSatCurve;
+
+      const srcMix = ctx.createGain();
+      srcMix.gain.value = 0.55;
+      osc1.connect(srcMix);
+      osc2.connect(srcMix);
+      breathG.connect(srcMix);
+      srcMix.connect(shaper);
+
+      // Parallel Female Open-Throat Scream Formants: F1 (~960Hz), F2 (~1920Hz), F3 (~3150Hz)
+      const formants = [
+        { freq: 960, q: 4.2, amp: 0.72 },
+        { freq: 1920, q: 5.0, amp: 0.58 },
+        { freq: 3120, q: 6.0, amp: 0.32 },
+      ];
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0004, startT);
+      env.gain.linearRampToValueAtTime(peakGain, startT + Math.min(0.09, dur * 0.18));
+      env.gain.setValueAtTime(peakGain * 0.92, startT + dur * 0.55);
+      env.gain.exponentialRampToValueAtTime(0.0004, startT + dur);
+
+      formants.forEach((fm) => {
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(fm.freq, startT);
+        bp.frequency.linearRampToValueAtTime(fm.freq * 0.88, startT + dur);
+        bp.Q.value = fm.q;
+        const fg = ctx.createGain();
+        fg.gain.value = fm.amp;
+        shaper.connect(bp);
+        bp.connect(fg);
+        fg.connect(env);
+      });
+
+      env.connect(distLp);
+
+      osc1.start(startT);
+      osc2.start(startT);
+      vib.start(startT);
+      rough.start(startT);
+      breath.start(startT, Math.random() * 1.8, dur + 0.05);
+
+      const stopAt = startT + dur + 0.04;
+      osc1.stop(stopAt);
+      osc2.stop(stopAt);
+      vib.stop(stopAt);
+      rough.stop(stopAt);
+    };
+
+    switch (variant % 6) {
+      case 0:
+        // Variant 0: Sharp terror shriek in a far canyon, abruptly cut short
+        triggerVocalBurst(now, 0.88, 640, 880, 760, 0.14, 2150, panVal);
+        break;
+      case 1:
+        // Variant 1: Long falling-into-the-abyss female scream (downward Doppler pitch & darkening cutoff)
+        triggerVocalBurst(now, 2.05, 830, 910, 470, 0.13, 1850, panVal);
+        break;
       case 2:
-        this.playBookPulledAndReturned(randSide);
+        // Variant 2: Double breathless cry muffled behind thick stacks
+        triggerVocalBurst(now, 0.38, 690, 820, 740, 0.10, 1550, panVal);
+        triggerVocalBurst(now + 0.52, 1.15, 720, 920, 620, 0.135, 1680, panVal * 0.92);
         break;
       case 3:
-        this.triggerRapidPageFlipping(randSide);
+        // Variant 3: High piercing cathedral-vault wail-scream from upper tiers
+        triggerVocalBurst(now, 1.52, 740, 965, 810, 0.125, 2350, panVal);
         break;
       case 4:
-        this.playDistinctWhisperCluster(randSide);
-        break;
-      case 5:
-        this.playDistantMuffledCough(randSide);
-        break;
-      case 6:
-        this.playRareShadowBreath(randSide);
-        break;
-      case 7:
-        this.playOldSwitchClick(randSide, 0.55);
-        break;
-      case 8:
-        this.playInternalWoodKnock(randSide);
-        break;
-      case 9:
-        this.playCatalogDrawerSlide(randSide);
-        break;
-      case 10:
-        this.playPeripheralShadowVanish(randSide);
+        // Variant 4: Trembling breaking-voice cry across the dark void
+        triggerVocalBurst(now, 0.62, 660, 890, 790, 0.13, 1950, panVal);
+        triggerVocalBurst(now + 0.60, 0.72, 620, 760, 520, 0.095, 1650, panVal);
         break;
       default:
-        this.playUnseenPageRustle(randSide);
+        // Variant 5: Distant desperate cry across a lateral chasm
+        triggerVocalBurst(now, 1.18, 780, 870, 650, 0.13, 1900, panVal);
         break;
     }
   }
@@ -448,7 +1111,6 @@ export class SoundEngine {
       pan.connect(dry);
       dry.connect(this.dryGain);
 
-      // Muffled resonant wood ceiling thump directly overhead!
       const osc = ctx.createOscillator();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(104 + (idx % 2) * 11, now);
@@ -461,7 +1123,6 @@ export class SoundEngine {
       osc.start(now);
       osc.stop(now + 0.15);
 
-      // Slight ceiling board creak
       const src = ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
       const bp = ctx.createBiquadFilter();
@@ -495,7 +1156,6 @@ export class SoundEngine {
     pan.connect(dry);
     dry.connect(this.dryGain);
 
-    // 1. Dry cardboard/cloth scrape of pulling a tome out from tight neighbors
     const s1 = ctx.createBufferSource();
     s1.buffer = this.noiseBuffer;
     const bp1 = ctx.createBiquadFilter();
@@ -512,7 +1172,6 @@ export class SoundEngine {
     g1.connect(pan);
     s1.start(now, Math.random() * 2.0, 0.42);
 
-    // 2. 1.15s later: sliding book back in + soft wooden back-panel stop thud!
     const t2 = now + 1.15;
     const s2 = ctx.createBufferSource();
     s2.buffer = this.noiseBuffer;
@@ -550,7 +1209,6 @@ export class SoundEngine {
     const wasLightOnAtStart = this.flashlightOnFlag;
 
     const tick = () => {
-      // If player turns ON the flashlight in response to the sound, the unseen reader freezes abruptly!
       if (!this.ctx || flip >= totalFlips || (!wasLightOnAtStart && this.flashlightOnFlag)) {
         this.activePageFlipTimer = null;
         return;
@@ -589,218 +1247,6 @@ export class SoundEngine {
     tick();
   }
 
-  private playDistinctWhisperCluster(panVal: number): void {
-    if (!this.initialized || !this.ctx) return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-
-    const pan = ctx.createStereoPanner();
-    pan.pan.value = clamp(panVal, -1, 1);
-    pan.connect(this.reverbNode);
-    const dry = ctx.createGain();
-    dry.gain.value = 0.48;
-    pan.connect(dry);
-    dry.connect(this.dryGain);
-
-    // 3-syllable dry sibilant whisper behind a bookcase row
-    const syllables = [0.0, 0.24, 0.52];
-    syllables.forEach((offset, i) => {
-      const t = now + offset;
-      const src = ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-
-      const f1 = ctx.createBiquadFilter();
-      f1.type = 'bandpass';
-      f1.frequency.setValueAtTime(1950 + i * 420, t);
-      f1.frequency.linearRampToValueAtTime(2850 - i * 310, t + 0.19);
-      f1.Q.value = 6.2;
-
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0008, t);
-      g.gain.linearRampToValueAtTime(0.095 - i * 0.015, t + 0.06);
-      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.22);
-
-      src.connect(f1);
-      f1.connect(g);
-      g.connect(pan);
-      src.start(t, Math.random() * 2.0, 0.25);
-    });
-  }
-
-  private playDistantMuffledCough(panVal: number): void {
-    if (!this.initialized || !this.ctx) return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-
-    const pan = ctx.createStereoPanner();
-    pan.pan.value = clamp(panVal, -1, 1);
-    pan.connect(this.reverbNode); // Heavy hall reverb -> sounds 25-40m away across the chasm!
-    const dry = ctx.createGain();
-    dry.gain.value = 0.16;
-    pan.connect(dry);
-    dry.connect(this.dryGain);
-
-    // Two muffled vocal-tract chest bursts (520Hz + 1150Hz)
-    [0.0, 0.23].forEach((off, idx) => {
-      const t = now + off;
-      const src = ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(idx === 0 ? 540 : 460, t);
-      bp.frequency.exponentialRampToValueAtTime(320, t + 0.15);
-      bp.Q.value = 3.8;
-
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(idx === 0 ? 0.14 : 0.095, t + 0.022);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.17);
-
-      src.connect(bp);
-      bp.connect(g);
-      g.connect(pan);
-      src.start(t, Math.random() * 2.0, 0.20);
-    });
-  }
-
-  public playOldSwitchClick(panVal: number, gainScale = 1.0): void {
-    if (!this.initialized || !this.ctx) return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-
-    const pan = ctx.createStereoPanner();
-    pan.pan.value = clamp(panVal, -1, 1);
-    pan.connect(this.reverbNode);
-    pan.connect(this.dryGain);
-
-    // Sharp Bakelite mechanical snap (two micro-transients 28ms apart)
-    [0.0, 0.028].forEach((off, idx) => {
-      const t = now + off;
-      const osc = ctx.createOscillator();
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(idx === 0 ? 1850 : 1240, t);
-      osc.frequency.exponentialRampToValueAtTime(340, t + 0.022);
-
-      const g = ctx.createGain();
-      g.gain.setValueAtTime((idx === 0 ? 0.14 : 0.09) * gainScale, t);
-      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.026);
-
-      osc.connect(g);
-      g.connect(pan);
-      osc.start(t);
-      osc.stop(t + 0.03);
-    });
-  }
-
-  private playInternalWoodKnock(panVal: number): void {
-    if (!this.initialized || !this.ctx) return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-
-    const pan = ctx.createStereoPanner();
-    pan.pan.value = clamp(panVal, -1, 1);
-    pan.connect(this.reverbNode);
-    const dry = ctx.createGain();
-    dry.gain.value = 0.62;
-    pan.connect(dry);
-    dry.connect(this.dryGain);
-
-    // Hollow double-knock from inside a wooden cabinet upright
-    [0.0, 0.19].forEach((off, idx) => {
-      const t = now + off;
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(idx === 0 ? 215 : 192, t);
-      osc.frequency.exponentialRampToValueAtTime(78, t + 0.075);
-
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(idx === 0 ? 0.16 : 0.11, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
-
-      osc.connect(g);
-      g.connect(pan);
-      osc.start(t);
-      osc.stop(t + 0.095);
-    });
-  }
-
-  private playCatalogDrawerSlide(panVal: number): void {
-    if (!this.initialized || !this.ctx) return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-
-    const pan = ctx.createStereoPanner();
-    pan.pan.value = clamp(panVal, -1, 1);
-    pan.connect(this.reverbNode);
-    const dry = ctx.createGain();
-    dry.gain.value = 0.45;
-    pan.connect(dry);
-    dry.connect(this.dryGain);
-
-    // Wooden runner rumble + tiny tarnished brass pull-ring clink
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(380, now);
-    bp.frequency.linearRampToValueAtTime(620, now + 0.42);
-    bp.Q.value = 3.2;
-
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.13, now + 0.09);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
-    src.connect(bp);
-    bp.connect(g);
-    g.connect(pan);
-    src.start(now, Math.random() * 2.0, 0.50);
-
-    const clink = ctx.createOscillator();
-    clink.type = 'triangle';
-    clink.frequency.setValueAtTime(2780, now + 0.41);
-    clink.frequency.exponentialRampToValueAtTime(1920, now + 0.48);
-    const cg = ctx.createGain();
-    cg.gain.setValueAtTime(0.045, now + 0.41);
-    cg.gain.exponentialRampToValueAtTime(0.0005, now + 0.49);
-    clink.connect(cg);
-    cg.connect(pan);
-    clink.start(now + 0.41);
-    clink.stop(now + 0.50);
-  }
-
-  public playPeripheralShadowVanish(panVal: number): void {
-    if (!this.initialized || !this.ctx) return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-
-    const pan = ctx.createStereoPanner();
-    pan.pan.value = clamp(panVal, -1, 1);
-    pan.connect(this.reverbNode);
-    const dry = ctx.createGain();
-    dry.gain.value = 0.42;
-    pan.connect(dry);
-    dry.connect(this.dryGain);
-
-    // Quick coat/cloth rustle + soft retreating floorboard tap as shadow slips behind shelf corner!
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(1250, now);
-    bp.frequency.exponentialRampToValueAtTime(640, now + 0.22);
-    bp.Q.value = 2.0;
-
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.10, now + 0.04);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    src.connect(bp);
-    bp.connect(g);
-    g.connect(pan);
-    src.start(now, Math.random() * 2.0, 0.26);
-  }
-
   private triggerPhantomAisleFootsteps(): void {
     if (this.activePhantomTimer !== null) return;
     const sidePan = (Math.random() < 0.5 ? -1 : 1) * (0.58 + Math.random() * 0.34);
@@ -808,7 +1254,6 @@ export class SoundEngine {
     let step = 0;
 
     const tick = () => {
-      // If player starts sprinting/moving briskly, the unseen walker abruptly stops!
       if (step >= totalSteps || (step >= 1 && this.playerMovingFlag && Math.random() < 0.65)) {
         this.activePhantomTimer = null;
         return;
@@ -834,7 +1279,6 @@ export class SoundEngine {
     pan.connect(lowDry);
     lowDry.connect(this.dryGain);
 
-    // Muffled hollow wooden step two rows away
     const osc = ctx.createOscillator();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(92 + Math.random() * 14, now);
@@ -850,7 +1294,53 @@ export class SoundEngine {
     osc.stop(now + 0.16);
   }
 
-  private playUnseenPageRustle(panVal: number): void {
+  // ============================================================================
+  // ENVIRONMENTAL ANOMALY & NEW v0.04 MECHANICS CUES
+  // ============================================================================
+  public playPeripheralShadowVanish(panVal: number): void {
+    if (!this.initialized || !this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = clamp(panVal, -1, 1);
+    pan.connect(this.reverbNode);
+    const dry = ctx.createGain();
+    dry.gain.value = 0.42;
+    pan.connect(dry);
+    dry.connect(this.dryGain);
+
+    // Uncanny spatial-seam air implosion + reversed paper-void warp (not human cloth!)
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(118, now);
+    sub.frequency.exponentialRampToValueAtTime(31, now + 0.24);
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.14, now);
+    sg.gain.exponentialRampToValueAtTime(0.0008, now + 0.26);
+    sub.connect(sg);
+    sg.connect(pan);
+    sub.start(now);
+    sub.stop(now + 0.28);
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(480, now);
+    bp.frequency.exponentialRampToValueAtTime(2450, now + 0.19);
+    bp.Q.value = 4.2;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.085, now + 0.14);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.22);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(pan);
+    src.start(now, Math.random() * 2.0, 0.24);
+  }
+
+  public playOldSwitchClick(panVal: number, gainScale = 1.0): void {
     if (!this.initialized || !this.ctx) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
@@ -860,59 +1350,22 @@ export class SoundEngine {
     pan.connect(this.reverbNode);
     pan.connect(this.dryGain);
 
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(1450, now);
-    bp.frequency.linearRampToValueAtTime(2400, now + 0.18);
-    bp.frequency.linearRampToValueAtTime(950, now + 0.45);
-    bp.Q.value = 2.4;
+    [0.0, 0.028].forEach((off, idx) => {
+      const t = now + off;
+      const osc = ctx.createOscillator();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(idx === 0 ? 1850 : 1240, t);
+      osc.frequency.exponentialRampToValueAtTime(340, t + 0.022);
 
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0005, now);
-    g.gain.linearRampToValueAtTime(0.048, now + 0.09);
-    g.gain.exponentialRampToValueAtTime(0.0005, now + 0.48);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime((idx === 0 ? 0.14 : 0.09) * gainScale, t);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.026);
 
-    src.connect(bp);
-    bp.connect(g);
-    g.connect(pan);
-    src.start(now, Math.random() * 2.0, 0.5);
-  }
-
-  private playRareShadowBreath(panVal: number): void {
-    if (!this.initialized || !this.ctx) return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-
-    const pan = ctx.createStereoPanner();
-    pan.pan.value = clamp(panVal, -1, 1);
-
-    const drySend = ctx.createGain();
-    drySend.gain.value = 0.55;
-    pan.connect(drySend);
-    drySend.connect(this.dryGain);
-    pan.connect(this.reverbNode);
-
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-
-    // Formant-like bandpass suggesting a slow quiet exhale behind a shelf
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(680, now);
-    bp.frequency.exponentialRampToValueAtTime(430, now + 1.35);
-    bp.Q.value = 3.8;
-
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0003, now);
-    g.gain.linearRampToValueAtTime(0.052, now + 0.35);
-    g.gain.exponentialRampToValueAtTime(0.0003, now + 1.45);
-
-    src.connect(bp);
-    bp.connect(g);
-    g.connect(pan);
-    src.start(now, Math.random() * 1.5, 1.5);
+      osc.connect(g);
+      g.connect(pan);
+      osc.start(t);
+      osc.stop(t + 0.03);
+    });
   }
 
   public playSubtleShiftBehind(panVal: number): void {
@@ -925,7 +1378,6 @@ export class SoundEngine {
     pan.connect(this.reverbNode);
     pan.connect(this.dryGain);
 
-    // Distinct heavy wooden bookcase drag + low structural thud right behind the player!
     const drag = ctx.createBufferSource();
     drag.buffer = this.noiseBuffer;
     const bp = ctx.createBiquadFilter();
@@ -960,12 +1412,209 @@ export class SoundEngine {
     osc.stop(now + 0.58);
   }
 
+  public playFlashlightFocus(focusingIn: boolean): void {
+    if (!this.initialized || !this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Tactile metal bezel optical slide
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(focusingIn ? 950 : 1680, now);
+    bp.frequency.exponentialRampToValueAtTime(focusingIn ? 1820 : 880, now + 0.09);
+    bp.Q.value = 3.8;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.055, now + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.10);
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.dryGain);
+    src.start(now, Math.random() * 2.0, 0.11);
+  }
+
+  public playBookThrow(): void {
+    if (!this.initialized || !this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    // Crisp book-cover grab + forward arm whoosh
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1450, now);
+    bp.frequency.exponentialRampToValueAtTime(460, now + 0.19);
+    bp.Q.value = 1.6;
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.14, now + 0.035);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.21);
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.dryGain);
+    src.start(now, Math.random() * 2.0, 0.23);
+  }
+
+  public playBookImpact(
+    panVal: number,
+    distance: number,
+    impactSpeed: number,
+    isEerieReturn = false
+  ): void {
+    if (!this.initialized || !this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const distAtten = clamp(1.0 / (1.0 + distance * 0.055), 0.06, 1.0);
+    const velScale = clamp(impactSpeed / 11.0, 0.25, 1.35) * (isEerieReturn ? 1.35 : 1.0);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = clamp(3800 - distance * 42, 520, 3800);
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = clamp(panVal, -1, 1);
+    lp.connect(pan);
+    pan.connect(this.reverbNode);
+
+    const dry = ctx.createGain();
+    dry.gain.value = clamp(0.68 * distAtten, 0.05, 0.72);
+    pan.connect(dry);
+    dry.connect(this.dryGain);
+
+    // Hardcover thud
+    const osc = ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(148 + Math.random() * 26, now);
+    osc.frequency.exponentialRampToValueAtTime(44, now + 0.12);
+    const og = ctx.createGain();
+    og.gain.setValueAtTime(0.22 * distAtten * velScale, now);
+    og.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
+    osc.connect(og);
+    og.connect(lp);
+    osc.start(now);
+    osc.stop(now + 0.15);
+
+    // Fluttering pages slap
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1850, now);
+    bp.frequency.exponentialRampToValueAtTime(840, now + 0.16);
+    bp.Q.value = 1.9;
+    const pg = ctx.createGain();
+    pg.gain.setValueAtTime(0.14 * distAtten * velScale, now);
+    pg.gain.exponentialRampToValueAtTime(0.0008, now + 0.18);
+    src.connect(bp);
+    bp.connect(pg);
+    pg.connect(lp);
+    src.start(now, Math.random() * 2.0, 0.20);
+  }
+
+  public playLedgeCrack(panVal: number): void {
+    if (!this.initialized || !this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = clamp(panVal, -1, 1);
+    pan.connect(this.reverbNode);
+    pan.connect(this.dryGain);
+
+    // Sharp dry splintering wood warning snaps (3 progressive cracks!)
+    [0.0, 0.14, 0.34].forEach((off, idx) => {
+      const t = now + off;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1650 - idx * 240;
+      bp.Q.value = 3.2;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.16 + idx * 0.03, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(pan);
+      src.start(t, Math.random() * 2.0, 0.09);
+
+      const creak = ctx.createOscillator();
+      creak.type = 'sawtooth';
+      creak.frequency.setValueAtTime(290 - idx * 35, t);
+      creak.frequency.exponentialRampToValueAtTime(120, t + 0.12);
+      const cf = ctx.createBiquadFilter();
+      cf.type = 'bandpass';
+      cf.frequency.value = 520;
+      cf.Q.value = 4.5;
+      const cg = ctx.createGain();
+      cg.gain.setValueAtTime(0.065, t);
+      cg.gain.exponentialRampToValueAtTime(0.0008, t + 0.13);
+      creak.connect(cf);
+      cf.connect(cg);
+      cg.connect(pan);
+      creak.start(t);
+      creak.stop(t + 0.14);
+    });
+  }
+
+  public playLedgeCollapse(panVal: number): void {
+    if (!this.initialized || !this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = clamp(panVal, -1, 1);
+    pan.connect(this.reverbNode);
+    const dry = ctx.createGain();
+    dry.gain.value = 0.65;
+    pan.connect(dry);
+    dry.connect(this.dryGain);
+
+    // Heavy timber break + cascading books tumbling into the abyss
+    const sub = ctx.createOscillator();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(135, now);
+    sub.frequency.exponentialRampToValueAtTime(32, now + 0.42);
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.32, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+    sub.connect(sg);
+    sg.connect(pan);
+    sub.start(now);
+    sub.stop(now + 0.48);
+
+    for (let i = 0; i < 5; i++) {
+      const t = now + i * 0.11;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1250 - i * 150, t);
+      bp.frequency.exponentialRampToValueAtTime(380, t + 0.22);
+      bp.Q.value = 1.8;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.18 * Math.pow(0.78, i), t);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.25);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(pan);
+      src.start(t, Math.random() * 2.0, 0.28);
+    }
+  }
+
   public playWallrunStep(stepIndex: number): void {
     if (!this.initialized || !this.ctx) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
 
-    // Crisp sole + palm thud against vertical book spines (Mirror's Edge cadence!)
     const osc = ctx.createOscillator();
     osc.type = 'triangle';
     const baseF = 132 + (stepIndex % 2) * 14;
@@ -982,7 +1631,6 @@ export class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.10);
 
-    // Book-cover scuff transient
     const scuff = ctx.createBufferSource();
     scuff.buffer = this.noiseBuffer;
     const bp = ctx.createBiquadFilter();
@@ -1003,7 +1651,6 @@ export class SoundEngine {
     const ctx = this.ctx;
     const now = ctx.currentTime;
 
-    // Energetic boot push-off creak + cloth burst
     const osc = ctx.createOscillator();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(148, now);
@@ -1039,7 +1686,6 @@ export class SoundEngine {
     const ctx = this.ctx;
     const now = ctx.currentTime;
 
-    // Tactile trouser-cloth & boot friction glide across dusty oak/stone
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
 
@@ -1099,7 +1745,6 @@ export class SoundEngine {
     pan.connect(this.reverbNode);
     pan.connect(this.dryGain);
 
-    // Reverse-envelope ghostly paper murmur inside an anomalous bookcase
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     const bp = ctx.createBiquadFilter();
@@ -1158,21 +1803,7 @@ export class SoundEngine {
     pan.connect(this.reverbNode);
 
     const r = Math.random();
-    if (r < 0.38) {
-      // Distant heavy tome dropping / settling in a far chasm
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(98 + Math.random() * 30, now);
-      osc.frequency.exponentialRampToValueAtTime(36, now + 0.28);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(0.085, now + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.0006, now + 0.38);
-      osc.connect(g);
-      g.connect(pan);
-      osc.start(now);
-      osc.stop(now + 0.40);
-    } else if (r < 0.72) {
+    if (r < 0.5) {
       // Overhead ceiling timber groan
       const osc = ctx.createOscillator();
       osc.type = 'sawtooth';
@@ -1185,7 +1816,7 @@ export class SoundEngine {
       lp.Q.value = 4.8;
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0005, now);
-      g.gain.linearRampToValueAtTime(0.038, now + 0.20);
+      g.gain.linearRampToValueAtTime(0.036, now + 0.20);
       g.gain.exponentialRampToValueAtTime(0.0005, now + 0.72);
       osc.connect(lp);
       lp.connect(g);
@@ -1193,12 +1824,12 @@ export class SoundEngine {
       osc.start(now);
       osc.stop(now + 0.75);
     } else {
-      // Eerie metallic/wooden Bowed-Megastructure low moan echoing across sectors
+      // Megastructure low architectural moan echoing across sectors
       const osc1 = ctx.createOscillator();
       const osc2 = ctx.createOscillator();
       osc1.type = 'sawtooth';
       osc2.type = 'triangle';
-      const f = 65.41 * (Math.random() < 0.5 ? 1 : 1.189); // C2 or Eb2
+      const f = 65.41 * (Math.random() < 0.5 ? 1 : 1.189);
       osc1.frequency.setValueAtTime(f, now);
       osc2.frequency.setValueAtTime(f * 1.008, now);
 
@@ -1209,7 +1840,7 @@ export class SoundEngine {
 
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0004, now);
-      g.gain.linearRampToValueAtTime(0.048, now + 0.65);
+      g.gain.linearRampToValueAtTime(0.044, now + 0.65);
       g.gain.exponentialRampToValueAtTime(0.0004, now + 2.4);
 
       osc1.connect(lp);
@@ -1420,7 +2051,6 @@ export class SoundEngine {
     const ctx = this.ctx;
     const now = ctx.currentTime;
 
-    // Turning OFF flashlight in a dark zone hastens the chance of hearing unseen footsteps!
     if (!turnedOn) {
       this.presenceCooldown = Math.min(this.presenceCooldown, 4.5 + Math.random() * 5.0);
     }
@@ -1445,55 +2075,6 @@ export class SoundEngine {
       osc.start(now + offset);
       osc.stop(now + offset + 0.025);
     });
-  }
-
-  public playBeaconKindle(): void {
-    if (!this.initialized || !this.ctx) return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-
-    // Mysterious haunting minor-add9 glass resonance (D3, A3, F4, G4, A4)
-    const notes = [146.83, 220.0, 349.23, 392.0, 440.0];
-    notes.forEach((freq, i) => {
-      const osc = ctx.createOscillator();
-      osc.type = i < 2 ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(freq, now + i * 0.065);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0005, now + i * 0.065);
-      g.gain.linearRampToValueAtTime(0.08 / (1 + i * 0.28), now + i * 0.065 + 0.09);
-      g.gain.exponentialRampToValueAtTime(0.0004, now + 3.6 + i * 0.25);
-      osc.connect(g);
-      g.connect(this.dryGain);
-      g.connect(this.reverbNode);
-      osc.start(now + i * 0.065);
-      osc.stop(now + 4.0 + i * 0.25);
-    });
-  }
-
-  public playPageTurn(): void {
-    if (!this.initialized || !this.ctx) return;
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(1600, now);
-    bp.frequency.exponentialRampToValueAtTime(3200, now + 0.09);
-    bp.frequency.exponentialRampToValueAtTime(1100, now + 0.22);
-    bp.Q.value = 1.3;
-
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.11, now + 0.05);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-
-    src.connect(bp);
-    bp.connect(g);
-    g.connect(this.dryGain);
-    g.connect(this.reverbNode);
-    src.start(now, Math.random() * 1.5, 0.26);
   }
 
   public playCeilingBreakthrough(): void {

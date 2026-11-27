@@ -10,7 +10,7 @@ import {
 import { ProceduralTextureLibrary } from '../graphics/ProceduralTextures';
 import { AtmosphereUniforms, applyLiminalAtmosphere } from '../graphics/AtmosphereShader';
 import { SoundEngine, SurfaceMaterial } from '../audio/SoundEngine';
-import { sampleZoneAt, ZoneId } from './ZoneSystem';
+import { sampleZoneAt, sampleSubSpaceAt, ZoneId } from './ZoneSystem';
 
 // Core architectural dimensions:
 // 0.90m shelf top + 1.00m clear chasm = 1.90m universal lattice pitch
@@ -173,7 +173,12 @@ export class WorldGenerator {
 
   // Peripheral Shadow Presence ("краем глаза")
   private shadowGroup = new THREE.Group();
-  private shadowBodyMats: THREE.MeshBasicMaterial[] = [];
+  private shadowBodyMats: THREE.ShaderMaterial[] = [];
+  private projectiles: Array<{mesh: THREE.Mesh; velocity: THREE.Vector3; age: number; returning: boolean}> = [];
+  private bookThrowCooldown = 0;
+  private returnThrows: Array<{delay: number; origin: THREE.Vector3; target: THREE.Vector3}> = [];
+  private fragile: Array<{mesh: THREE.Mesh; col: AABBCollider; timer: number; fallen: boolean; homeY: number}> = [];
+  private paperMat = new THREE.MeshStandardMaterial({color: 0xb2aea1, roughness: 0.98, side: THREE.DoubleSide});
   private shadowActive = false;
   private shadowRetreating = false;
   private shadowTimer = 0;
@@ -364,43 +369,27 @@ export class WorldGenerator {
   }
 
   /**
-   * Builds a tall, dark, elusive human-proportioned silhouette that ONLY appears in peripheral vision
+   * Builds a domain-warped, non-anatomical spatial tear visible in peripheral vision
    * ("краем глаза") and slips behind a shelf edge the instant you turn toward it!
    */
   private initPeripheralShadowFigure(): void {
     this.shadowGroup.visible = false;
     this.shadowBodyMats = [];
 
-    const makePart = (geo: THREE.BufferGeometry, y: number, opacity: number) => {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0x030304,
-        transparent: true,
-        opacity,
-        depthWrite: false,
-      });
-      this.shadowBodyMats.push(mat);
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.y = y;
-      this.shadowGroup.add(mesh);
-    };
-
-    // Tall coat/torso silhouette + shoulders + slightly bowed head (1.84m tall)
-    makePart(new THREE.CylinderGeometry(0.16, 0.23, 1.38, 10), 0.72, 0.84);
-    makePart(new THREE.SphereGeometry(0.21, 10, 8), 1.40, 0.80);
-    makePart(new THREE.SphereGeometry(0.115, 10, 8), 1.69, 0.86);
-
-    // Soft dark penumbra aura so edges look like smoky shadow rather than hard geometry
-    const auraMat = new THREE.SpriteMaterial({
-      map: this.textures.glowSprite,
-      color: 0x020203,
-      transparent: true,
-      opacity: 0.55,
-      depthWrite: false,
+    const mat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      uniforms: {time: {value: 0}, opacity: {value: 0.85}},
+      vertexShader: `varying vec2 vUv; void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      fragmentShader: `varying vec2 vUv; uniform float time; uniform float opacity;
+      float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+      float n(vec2 p){vec2 i=floor(p), f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+1.),f.x),f.y);}
+      float fbm(vec2 p){float v=0.,a=.5;for(int i=0;i<4;i++){v+=a*n(p);p=p*2.13+7.1;a*=.5;}return v;}
+      void main(){vec2 p=(vUv-.5)*2.;vec2 warp=vec2(fbm(p*3.+time*.6),fbm(p*4.-time*.4));float d=length(p+(.5-warp)*.95);float tear=1.-smoothstep(.25,.85,d+fbm(p*9.+warp*3.)*.45);float edge=sin(p.y*19.+warp.x*16.+time*3.)*.08;gl_FragColor=vec4(vec3(.009,.008,.014),clamp(tear+edge*tear,0.,1.)*opacity);}`
     });
-    const aura = new THREE.Sprite(auraMat);
-    aura.position.set(0, 0.98, 0);
-    aura.scale.set(0.95, 2.15, 1.0);
-    this.shadowGroup.add(aura);
+    this.shadowBodyMats.push(mat);
+    const tear = new THREE.Mesh(new THREE.PlaneGeometry(4.8, 4.2), mat);
+    tear.position.y = 1.6;
+    this.shadowGroup.add(tear);
 
     this.scene.add(this.shadowGroup);
   }
@@ -555,6 +544,22 @@ export class WorldGenerator {
    * Universal 9-Sector Procedural Megastructure Evaluator (ZERO lamps with notes, ZERO doors!).
    */
   public evaluateGridCell(gx: number, gz: number): CellSample {
+    const c = this.evaluateBaseCell(gx, gz);
+    const wx = gx * GRID_PITCH, wz = FIRST_ROW_Z + gz * GRID_PITCH;
+    if (Math.hypot(wx, wz) < 46) return c;
+    const sub = sampleSubSpaceAt(wx, wz, this.seed);
+    const lx = ((gx % 16) + 16) % 16 - 8, lz = ((gz % 16) + 16) % 16 - 8;
+    if (sub === 'shaft_well' && Math.abs(lx) < 3 && Math.abs(lz) < 3) { c.occupied = false; c.ceilingBottomY = null; }
+    if (sub === 'fallen_ramp' && c.occupied && !c.pierceCeiling) c.topY += lx * 0.16;
+    if (sub === 'overlook_balcony' && Math.abs(lx) < 3) { c.occupied = lz < -3; c.widePlatform = true; c.pierceCeiling = false; }
+    if (['monolith_collapse', 'paper_bindery', 'reading_amphitheater'].includes(c.zoneId)) { c.isDeepTerrace = false; c.isBookFloor = false; c.isCatalogCabinet = false; c.hasIronRailing = false; c.slideBeamBottomY = null; }
+    if (c.zoneId === 'monolith_collapse') { c.widePlatform = false; c.occupied = gx % 4 === 0 || gz % 5 === 0; c.pierceCeiling = gx % 8 === 0; c.topY = -2 + Math.sin(gz * .3); }
+    if (c.zoneId === 'paper_bindery') { c.widePlatform = false; c.occupied = gx % 3 === 0 || gz % 4 === 0; c.pierceCeiling = gx % 9 === 0; c.topY = -1 + Math.floor(lz / 4) * .3; }
+    if (c.zoneId === 'reading_amphitheater') { const r = Math.floor(Math.hypot(lx, lz)); c.occupied = r >= 3; c.pierceCeiling = false; c.widePlatform = true; c.topY = -4 + Math.floor(r / 2) * .65; c.ceilingBottomY = 17 + Math.floor(r / 2); }
+    return c;
+  }
+
+  private evaluateBaseCell(gx: number, gz: number): CellSample {
     const wx = gx * GRID_PITCH;
     const wz = FIRST_ROW_Z + gz * GRID_PITCH;
 
@@ -1199,6 +1204,9 @@ export class WorldGenerator {
     const cellStep = hash2i(Math.floor(gx / 2), Math.floor(gz / 2), this.seed + 7753);
     const seamJagged = seamIntensity > 0.3 ? (cellStep - 0.5) * 5.2 * seamIntensity : 0;
 
+    if (zone === 'monolith_collapse') return 24 + Math.floor(macroNoise * 5) * 2;
+    if (zone === 'paper_bindery') return 13 + Math.floor(cellStep * 4);
+    if (zone === 'reading_amphitheater') return 18 + macroNoise * 6;
     if (zone === 'lattice_canopy') {
       if (cellStep < 0.72) return null;
       return 12.5 + cellStep * 5.5 + seamJagged;
@@ -1321,6 +1329,7 @@ export class WorldGenerator {
     dt: number,
     time: number
   ): void {
+    this.updateLooseObjects(dt, playerPos, camRight);
     const centerCx = Math.floor(playerPos.x / CHUNK_SIZE);
     const centerCz = Math.floor((playerPos.z - FIRST_ROW_Z) / CHUNK_SIZE);
 
@@ -1408,6 +1417,9 @@ export class WorldGenerator {
   }
 
   public resetWithNewSeed(newSeed: number): void {
+    for (const b of this.projectiles) this.scene.remove(b.mesh);
+    this.projectiles = [];
+    this.returnThrows = [];
     this.seed = newSeed;
     this.setCeilingBreakthroughHole(false);
     this.shadowActive = false;
@@ -2106,6 +2118,7 @@ export class WorldGenerator {
       }
     }
 
+    this.buildZoneDetails(group, colliders, plaques, startGx, startGz);
     this.scene.add(group);
     return { key, cx, cz, group, colliders, flickers, mutables, plaques, whispers };
   }
@@ -2548,7 +2561,7 @@ export class WorldGenerator {
           fl.switchedOffBehind = true;
           (fl.tubeMesh.material as THREE.MeshBasicMaterial).color.setHex(0x161a1e);
           fl.halo.visible = false;
-          this.sound.playOldSwitchClick(toVec.dot(camRight), 1.0);
+          // No random switch-click presence cues in v0.04.
           continue;
         }
 
@@ -2673,6 +2686,9 @@ export class WorldGenerator {
     camRight: THREE.Vector3,
     dt: number
   ): void {
+    for (const m of this.shadowBodyMats) m.uniforms.time.value += dt;
+    this.shadowGroup.lookAt(playerPos.x, this.shadowGroup.position.y, playerPos.z);
+    this.shadowGroup.scale.x = this.shadowRetreating ? Math.max(0.015, 1 - this.shadowRetreatTimer / 0.19) : 1;
     const horizFwd = new THREE.Vector3(camForward.x, 0, camForward.z);
     if (horizFwd.lengthSq() < 0.01) return;
     horizFwd.normalize();
@@ -2714,7 +2730,7 @@ export class WorldGenerator {
         this.shadowRetreatTimer = 0;
         this.shadowMaxLife = 2.1 + Math.random() * 1.1;
         this.shadowSpawnCooldown = 14.0 + Math.random() * 15.0;
-        for (const m of this.shadowBodyMats) m.opacity = 0.82;
+        for (const m of this.shadowBodyMats) m.uniforms.opacity.value = 0.90;
       } else {
         this.shadowSpawnCooldown = 2.5;
       }
@@ -2750,7 +2766,7 @@ export class WorldGenerator {
         0.35 + rt * 0.65
       );
       for (const m of this.shadowBodyMats) {
-        m.opacity = 0.82 * (1.0 - rt);
+        m.uniforms.opacity.value = 0.90 * (1.0 - rt);
       }
       if (rt >= 1.0) {
         this.shadowActive = false;
@@ -2840,6 +2856,119 @@ export class WorldGenerator {
     }
   }
 
+  public getAnomalyIntensity(pos: THREE.Vector3): number {
+    return this.shadowActive ? clamp(1 - pos.distanceTo(this.shadowGroup.position) / 30, 0, 0.85) : 0;
+  }
+
+  public throwBook(origin: THREE.Vector3, direction: THREE.Vector3, returning = false): void {
+    if (this.projectiles.length >= 24 || (!returning && this.bookThrowCooldown > 0)) return;
+    if (!returning) this.bookThrowCooldown = .55;
+    const mesh = new THREE.Mesh(this.centerBoxGeo, this.bookPropMat);
+    mesh.scale.set(.19, .055, .28);
+    mesh.position.copy(origin).addScaledVector(direction, .65);
+    this.scene.add(mesh);
+    this.projectiles.push({mesh, velocity: direction.clone().multiplyScalar(returning ? 9 : 12).add(new THREE.Vector3(0, 1.7, 0)), age: 0, returning});
+    if (!returning) {
+      this.sound.playBookThrow();
+      if (Math.random() < .14) this.returnThrows.push({delay: 2.2 + Math.random() * 1.8, origin: origin.clone().addScaledVector(direction, 16), target: origin.clone()});
+    }
+  }
+
+  public stepOnFragileLedge(pos: THREE.Vector3): void {
+    for (const f of this.fragile) {
+      const c = f.col;
+      if (f.timer < 0 && !f.fallen && Math.abs(pos.y - c.maxY) < .18 && pos.x >= c.minX && pos.x <= c.maxX && pos.z >= c.minZ && pos.z <= c.maxZ) {
+        f.timer = 1.25;
+        this.sound.playLedgeCrack(0);
+      }
+    }
+  }
+
+  private updateLooseObjects(dt: number, player: THREE.Vector3, right: THREE.Vector3): void {
+    this.bookThrowCooldown = Math.max(0, this.bookThrowCooldown - dt);
+    for (let i = this.returnThrows.length - 1; i >= 0; i--) {
+      const r = this.returnThrows[i]; r.delay -= dt;
+      if (r.delay <= 0) { this.throwBook(r.origin, r.target.clone().sub(r.origin).normalize(), true); this.returnThrows.splice(i, 1); }
+    }
+    for (const f of this.fragile) {
+      if (f.timer < 0 || f.fallen) continue;
+      f.timer -= dt;
+      f.mesh.rotation.z = .025 + (1.25 - f.timer) * .06;
+      if (f.timer <= 0) {
+        f.fallen = true;
+        this.removeColliderFromGrid(f.col);
+        f.mesh.visible = false;
+        this.sound.playLedgeCollapse(clamp(f.mesh.position.clone().sub(player).normalize().dot(right), -1, 1));
+        for (let j = 0; j < 5; j++) this.throwBook(f.mesh.position, new THREE.Vector3(Math.random() - .5, -.6, Math.random() - .5).normalize(), true);
+      }
+    }
+    // Substeps keep small books from tunnelling through the narrow shelf crowns.
+    const steps = Math.max(1, Math.ceil(dt / .008));
+    const h = dt / steps;
+    const candidates: AABBCollider[] = [];
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const b = this.projectiles[i]; b.age += dt;
+      for (let k = 0; k < steps; k++) {
+        const prev = b.mesh.position.clone();
+        b.velocity.y -= 15 * h;
+        b.mesh.position.addScaledVector(b.velocity, h);
+        const p = b.mesh.position;
+        this.queryCollidersNear(p.x - .15, p.x + .15, p.z - .15, p.z + .15, candidates);
+        for (const c of candidates) {
+          if (p.x + .1 < c.minX || p.x - .1 > c.maxX || p.z + .1 < c.minZ || p.z - .1 > c.maxZ || p.y + .04 < c.minY || p.y - .04 > c.maxY) continue;
+          const speed = b.velocity.length();
+          p.copy(prev);
+          if (prev.y >= c.maxY) b.velocity.y = Math.abs(b.velocity.y) * .32;
+          else if (prev.x < c.minX || prev.x > c.maxX) b.velocity.x *= -.45;
+          else b.velocity.z *= -.45;
+          b.velocity.multiplyScalar(.78);
+          if (speed > 1.3) this.sound.playBookImpact(p.clone().sub(player).normalize().dot(right), p.distanceTo(player), speed, b.returning);
+          break;
+        }
+      }
+      b.mesh.rotation.x += dt * 4; b.mesh.rotation.z += dt * 2.7;
+      if (b.age > 14 || b.mesh.position.y < -100) { this.scene.remove(b.mesh); this.projectiles.splice(i, 1); }
+    }
+  }
+
+  private buildZoneDetails(group: THREE.Group, colliders: AABBCollider[], plaques: SwayingPlaque[], gx0: number, gz0: number): void {
+    const box = (x: number, y: number, z: number, sx: number, sy: number, sz: number, mat: THREE.Material) => {
+      const mesh = new THREE.Mesh(this.centerBoxGeo, mat); mesh.position.set(x,y,z); mesh.scale.set(sx,sy,sz); group.add(mesh); return mesh;
+    };
+    for (let z = 1; z < CHUNK_CELLS; z += 3) for (let x = 1; x < CHUNK_CELLS; x += 3) {
+      const gx = gx0 + x, gz = gz0 + z, c = this.evaluateGridCell(gx,gz);
+      const wx = gx * GRID_PITCH, wz = FIRST_ROW_Z + gz * GRID_PITCH;
+      const h = hash2i(gx,gz,this.seed + 945);
+      if (c.zoneId === 'paper_bindery' && c.occupied && !c.pierceCeiling) {
+        // Giant uncut rolls and suspended drying sheets; no chairs or lit beacons.
+        const roll = new THREE.Mesh(new THREE.CylinderGeometry(.65,.65,2.8,14), this.paperMat);
+        roll.position.set(wx, c.topY + 1.4, wz); group.add(roll);
+        box(wx + 1, c.topY + .3, wz, .7,.6,1.2,this.ironMat);
+        box(wx + 1, c.topY + 1.7, wz, .7,.15,1.2,this.ironMat);
+        const pivot = new THREE.Group(); pivot.position.set(wx,10+h*2,wz); group.add(pivot);
+        const sheet = new THREE.Mesh(this.centerBoxGeo,this.paperMat); sheet.position.y=-1.4; sheet.scale.set(1.6,2.8,.018); pivot.add(sheet); plaques.push({pivot,phase:h*6.28});
+      }
+      if (c.zoneId === 'reading_amphitheater' && c.occupied) {
+        box(wx,c.topY+.78,wz,1.5,.12,.55,this.woodMat);
+        box(wx,c.topY+.4,wz,.12,.8,.4,this.woodMat);
+        box(wx,c.topY+1,wz,.035,.4,.035,this.ironMat);
+        box(wx,c.topY+1.24,wz,.42,.12,.22,this.ironMat);
+      }
+      if (c.zoneId === 'monolith_collapse' && h > .65) {
+        // Leaning upper masses stop well above the traversable crowns; no false AABB walls.
+        const m = box(wx,23,wz,1.7,35,2.5,this.bookcaseMat);
+        m.rotation.z = (.244 + h*.28) * (h > .82 ? 1 : -1);
+      }
+      if (c.occupied && !c.pierceCeiling && !c.widePlatform && c.orientation === 'Z' && !this.evaluateGridCell(gx + 1, gz).occupied && h < .16 && Math.hypot(wx,wz) > 48) {
+        const mesh = box(wx+.8,c.topY-.07,wz, .85,.12,.62,this.woodMat);
+        mesh.rotation.z=.025; // weathered, visibly sagging cantilever, not a bridge
+        const col: AABBCollider = {minX:wx+.38,maxX:wx+1.22,minY:c.topY-.14,maxY:c.topY,minZ:wz-.31,maxZ:wz+.31,surface:'wood',climbable:true};
+        colliders.push(col); this.insertColliderIntoGrid(col);
+        this.fragile.push({mesh,col,timer:-1,fallen:false,homeY:c.topY});
+      }
+    }
+  }
+
   public queryCollidersNear(
     minX: number,
     maxX: number,
@@ -2868,6 +2997,7 @@ export class WorldGenerator {
   }
 
   private removeNearChunk(chunk: NearChunkData): void {
+    this.fragile = this.fragile.filter(f => f.mesh.parent !== chunk.group);
     for (const col of chunk.colliders) {
       this.removeColliderFromGrid(col);
     }

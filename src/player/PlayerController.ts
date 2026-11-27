@@ -91,6 +91,8 @@ export class PlayerController {
 
   // Flashlight
   private flashlightOn = false;
+  private focusHeld = false;
+  private focusAmount = 0;
   private flashlightSpot!: THREE.SpotLight;
   private flashlightTarget = new THREE.Object3D();
   private flashlightBounce!: THREE.PointLight;
@@ -196,6 +198,8 @@ export class PlayerController {
         this.jumpBufferTimer = 0.14;
       } else if (e.code === 'KeyF' && !e.repeat) {
         this.toggleFlashlight();
+      } else if (e.code === 'KeyG' && !e.repeat && this.fallPhase === 'none') {
+        this.world.throwBook(this.camera.position, this.camera.getWorldDirection(new THREE.Vector3()));
       }
     });
 
@@ -205,6 +209,7 @@ export class PlayerController {
 
     window.addEventListener('blur', () => {
       this.keys.clear();
+      this.focusHeld = false;
     });
 
     window.addEventListener('mousemove', (e) => {
@@ -219,9 +224,14 @@ export class PlayerController {
     window.addEventListener('mousedown', (e) => {
       if (!this.controlsEnabled || document.pointerLockElement === null) return;
       if (e.button === 2) {
-        this.toggleFlashlight();
+        this.focusHeld = true;
+        this.sound.playFlashlightFocus(true);
       }
     });
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 2) { this.focusHeld = false; this.sound.playFlashlightFocus(false); }
+    });
+    document.addEventListener('pointerlockchange', () => { this.focusHeld = false; });
 
     window.addEventListener('contextmenu', (e) => {
       if (this.controlsEnabled) e.preventDefault();
@@ -242,6 +252,7 @@ export class PlayerController {
   }
 
   public clearKeys(): void {
+    this.focusHeld = false;
     this.keys.clear();
     this.crouchPressedEdge = false;
   }
@@ -595,7 +606,8 @@ export class PlayerController {
         // Powerful upward foot-plant surge up the book shelves!
         this.velocity.x = 0;
         this.velocity.z = 0;
-        this.velocity.y = Math.max(this.velocity.y * 0.55 + 3.45, 4.85);
+        this.wallEntrySpeed = horizSpeed;
+        this.velocity.y = Math.min(Math.max(0, this.velocity.y), horizSpeed);
         this.sound.playWallrunStep(0);
         this.particles.triggerWoodDustBurst(
           new THREE.Vector3(cx, this.feetPos.y + 0.5, cz),
@@ -660,7 +672,7 @@ export class PlayerController {
         // Determine which side of camera the wall sits on for authentic camera roll away from wall!
         const wallToPlayerRight = (-nx) * rightX + (-nz) * rightZ;
         this.wallSideSign = wallToPlayerRight >= 0 ? 1 : -1;
-        this.wallEntrySpeed = Math.max(horizSpeed, 5.45);
+        this.wallEntrySpeed = horizSpeed;
         this.wallStepAccum = 0.8;
         this.lastHorizWallNX = nx;
         this.lastHorizWallNZ = nz;
@@ -685,8 +697,8 @@ export class PlayerController {
     if (this.wallrunMode === 'vertical') {
       // Vertical Wallrun: strong initial upward surge decelerating under gravity (2-3 steps!)
       this.velocity.y -= 5.45 * dt;
-      this.velocity.x = -this.wallNormalX * 0.4;
-      this.velocity.z = -this.wallNormalZ * 0.4;
+      this.velocity.x = 0;
+      this.velocity.z = 0;
 
       this.wallStepAccum += dt * 3.4;
       if (this.wallStepAccum >= 1.0) {
@@ -726,12 +738,12 @@ export class PlayerController {
 
     // HORIZONTAL PARABOLIC WALLRUN ("по дуге: вверх и потихоньку вниз", up to ~1.88s!)
     const u = clamp(this.wallrunTimer / this.wallrunMaxDuration, 0, 1);
-    const arcSpeed = lerp(this.wallEntrySpeed, 3.65, u * 0.65);
+    const arcSpeed = this.wallEntrySpeed * (1 - u * 0.35);
 
     // Parabolic vertical velocity: rises smoothly (+1.92 m/s -> 0 at u~0.38 -> curves down to -2.85 m/s)
-    this.velocity.y = lerp(1.92, -2.85, Math.pow(u, 0.86));
-    this.velocity.x = this.wallTangentX * arcSpeed - this.wallNormalX * 0.65;
-    this.velocity.z = this.wallTangentZ * arcSpeed - this.wallNormalZ * 0.65;
+    this.velocity.y = lerp(Math.min(1.92, this.wallEntrySpeed * 0.3), -Math.min(2.85, this.wallEntrySpeed * 0.46), Math.pow(u, 0.86));
+    this.velocity.x = this.wallTangentX * Math.sqrt(Math.max(0, arcSpeed * arcSpeed - this.velocity.y * this.velocity.y));
+    this.velocity.z = this.wallTangentZ * Math.sqrt(Math.max(0, arcSpeed * arcSpeed - this.velocity.y * this.velocity.y));
 
     // Rapid Mirror's Edge wall-step cadence
     this.wallStepAccum += dt * (4.2 + (arcSpeed / 6.0) * 1.6);
@@ -751,8 +763,9 @@ export class PlayerController {
         jx = lerp(jx, fwdX * 5.9, 0.35);
         jz = lerp(jz, fwdZ * 5.9, 0.35);
       }
-      this.velocity.x = jx;
-      this.velocity.z = jz;
+      const cap = Math.min(1, 6.20 / (Math.hypot(jx, jz) || 1));
+      this.velocity.x = jx * cap;
+      this.velocity.z = jz * cap;
       this.velocity.y = 5.45;
       this.sound.playWallJump();
       this.particles.triggerWoodDustBurst(
@@ -798,9 +811,13 @@ export class PlayerController {
       Math.hypot(this.velocity.x, this.velocity.z) < 1.8
     ) {
       this.wallrunMode = 'none';
-      // Gently push velocity cleanly parallel to wall on exit
-      this.velocity.x = this.wallTangentX * arcSpeed * 0.92 + this.wallNormalX * 0.5;
-      this.velocity.z = this.wallTangentZ * arcSpeed * 0.92 + this.wallNormalZ * 0.5;
+      // Redirect the remaining horizontal budget; leaving the wall grants no boost.
+      const remaining = Math.hypot(this.velocity.x, this.velocity.z);
+      const ex = this.wallTangentX * .92 + this.wallNormalX * .15;
+      const ez = this.wallTangentZ * .92 + this.wallNormalZ * .15;
+      const length = Math.hypot(ex, ez) || 1;
+      this.velocity.x = ex / length * remaining;
+      this.velocity.z = ez / length * remaining;
     }
   }
 
@@ -1140,6 +1157,14 @@ export class PlayerController {
     this.flashLagYaw = lerp(this.flashLagYaw, this.yaw, smooth);
     this.flashLagPitch = lerp(this.flashLagPitch, this.pitch, smooth);
 
+    this.focusAmount = lerp(this.focusAmount, this.focusHeld ? 1 : 0, 1 - Math.exp(-8 * dt));
+    const anomaly = this.world.getAnomalyIntensity(this.camera.position);
+    this.sound.setFlashlightAnomalyBuzz(this.flashlightOn ? anomaly : 0);
+    this.flashlightSpot.angle = lerp(0.56, 0.13, this.focusAmount);
+    this.flashlightSpot.distance = lerp(48, 105, this.focusAmount);
+    this.flashlightSpot.intensity = this.flashlightOn ? lerp(15.5, 36, this.focusAmount) * (1 - anomaly * (0.15 + Math.random() * 0.22)) : 0;
+    this.flashlightCone.scale.set(1 - this.focusAmount * 0.72, 1, 1 - this.focusAmount * 0.72);
+    if (this.grounded) this.world.stepOnFragileLedge(this.feetPos);
     if (!this.flashlightOn) return;
 
     const q = new THREE.Quaternion().setFromEuler(

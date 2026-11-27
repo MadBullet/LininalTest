@@ -2,15 +2,24 @@ import * as THREE from 'three';
 import { fbm2D, hash2i, clamp, lerp, smoothRange } from '../math/SeededRandom';
 
 export type ZoneId =
-  | 'entrance_amber'     // Zone 1 (Photo 1): Polished dark stone terrace & stepped threshold
-  | 'enclosed_portals'   // Zone 2 (Photo 4): Dark walnut wells & nested rectangular bookcase portals
-  | 'lattice_canopy'     // Zone 3 (Photo 2): Multi-tiered timber/book ceiling trusses & overcast sky
-  | 'vertigo_canyon'     // Zone 4 (Photo 3): Skyscraper canyon walls & pale slate mist above black void
-  | 'fluorescent_void'   // Zone 5 (Photo 5): Pitch-black upper void, hanging 3D bookcases & buzzing cold tubes
-  | 'pale_birch_vault'   // Zone 6 (Photo 8): Bleached birch brutalist corridors & flush book-spine floors!
-  | 'cathedral_atrium'   // Zone 7 (Photo 7): Soaring dark atrium, stepped pillars, iron railings & plaques!
-  | 'tilted_subsidence'  // Zone 8 (New): Subsided tilted walls, wallrun chasms & low sagging slide-beams!
-  | 'catalog_well';      // Zone 9 (New): Deep card-catalog well with protruding Climbable Index Drawers!
+  | 'entrance_amber'       // Zone 1: Polished dark stone terrace & stepped threshold
+  | 'enclosed_portals'     // Zone 2: Dark walnut wells & nested rectangular bookcase portals
+  | 'lattice_canopy'       // Zone 3: Multi-tiered timber/book ceiling trusses & overcast sky
+  | 'vertigo_canyon'       // Zone 4: Skyscraper canyon walls & pale slate mist above black void
+  | 'fluorescent_void'     // Zone 5: Pitch-black upper void, hanging 3D bookcases & buzzing cold tubes
+  | 'pale_birch_vault'     // Zone 6: Bleached birch corridors & flush book-spine floors
+  | 'cathedral_atrium'     // Zone 7: Soaring dark atrium, stepped pillars, iron railings & plaques
+  | 'tilted_subsidence'    // Zone 8: Subsided tilted walls, wallrun chasms & low sagging slide-beams
+  | 'catalog_well'         // Zone 9: Deep card-catalog well with protruding climbable index drawers
+  | 'monolith_collapse'    // Zone 10 (v0.04): Cyclopean toppled 35m bookcase monoliths leaning at 15-30°
+  | 'paper_bindery'        // Zone 11 (v0.04): Cold paper storage rolls, iron presses & swaying overhead sheets
+  | 'reading_amphitheater';// Zone 12 (v0.04): Concentric stepped dark-oak reading desks around central pit
+
+export type SubSpaceType =
+  | 'corridor'         // Classic dense stacks & interweaving aisles
+  | 'shaft_well'       // Sudden vertical light-shaft / open multi-story well with perimeter galleries
+  | 'fallen_ramp'      // Diagonal toppled shelf-ramps & staggered split-level terraces
+  | 'overlook_balcony';// Wide cantilevered overlook platform facing a deep chasm
 
 export interface ZoneVisualProfile {
   id: ZoneId;
@@ -160,7 +169,7 @@ export const ZONE_PROFILES: Record<ZoneId, ZoneVisualProfile> = {
     fogHorizonColor: new THREE.Color(0x85959c),
     abyssColor: new THREE.Color(0x0a0d0f),
     shaftColor: new THREE.Color(0xc2cfd4),
-    woodTint: new THREE.Color(1.72, 1.67, 1.56), // Natural unvarnished pale birch/ash (Photo 8!)
+    woodTint: new THREE.Color(1.72, 1.67, 1.56),
     hemiSkyColor: new THREE.Color(0xc4d0d6),
     hemiGroundColor: new THREE.Color(0x282d30),
     hemiIntensity: 1.18,
@@ -183,7 +192,7 @@ export const ZONE_PROFILES: Record<ZoneId, ZoneVisualProfile> = {
     fogHorizonColor: new THREE.Color(0x4d5258),
     abyssColor: new THREE.Color(0x040506),
     shaftColor: new THREE.Color(0xa8b0b8),
-    woodTint: new THREE.Color(0.76, 0.72, 0.68), // Deep weathered dark cathedral oak (Photo 7!)
+    woodTint: new THREE.Color(0.76, 0.72, 0.68),
     hemiSkyColor: new THREE.Color(0x8e969e),
     hemiGroundColor: new THREE.Color(0x121214),
     hemiIntensity: 0.92,
@@ -242,6 +251,75 @@ export const ZONE_PROFILES: Record<ZoneId, ZoneVisualProfile> = {
     fluorescentHum: 0.25,
     highLatticeAir: 0.18,
   },
+
+  monolith_collapse: {
+    id: 'monolith_collapse',
+    title: 'Зал Коллапса',
+    subtitle: 'Поваленные друг на друга тридцатиметровые монолиты стеллажей',
+    skyColor: new THREE.Color(0x5b5b56),
+    fogNearColor: new THREE.Color(0x33322e),
+    fogHorizonColor: new THREE.Color(0x676660),
+    abyssColor: new THREE.Color(0x050504),
+    shaftColor: new THREE.Color(0xa9a79d),
+    woodTint: new THREE.Color(0.92, 0.88, 0.82),
+    hemiSkyColor: new THREE.Color(0xa1a096),
+    hemiGroundColor: new THREE.Color(0x161513),
+    hemiIntensity: 0.98,
+    dirColor: new THREE.Color(0xc5c2b6),
+    dirIntensity: 0.96,
+    fogDensity: 0.0078,
+    exposure: 0.99,
+    droneDarkness: 0.68,
+    droneDissonance: 0.82,
+    fluorescentHum: 0.0,
+    highLatticeAir: 0.68,
+  },
+
+  paper_bindery: {
+    id: 'paper_bindery',
+    title: 'Бумагохранилище',
+    subtitle: 'Рулоны серой бумаги, чугунные прессы и колышущиеся под сводом листы',
+    skyColor: new THREE.Color(0x7d8588),
+    fogNearColor: new THREE.Color(0x4b5154),
+    fogHorizonColor: new THREE.Color(0x889194),
+    abyssColor: new THREE.Color(0x080a0b),
+    shaftColor: new THREE.Color(0xc4cccf),
+    woodTint: new THREE.Color(1.18, 1.16, 1.13),
+    hemiSkyColor: new THREE.Color(0xbec6c9),
+    hemiGroundColor: new THREE.Color(0x212426),
+    hemiIntensity: 1.12,
+    dirColor: new THREE.Color(0xd6dedf),
+    dirIntensity: 1.02,
+    fogDensity: 0.0079,
+    exposure: 1.01,
+    droneDarkness: 0.46,
+    droneDissonance: 0.52,
+    fluorescentHum: 0.34,
+    highLatticeAir: 0.58,
+  },
+
+  reading_amphitheater: {
+    id: 'reading_amphitheater',
+    title: 'Читальный Амфитеатр',
+    subtitle: 'Концентрические ярусы пустых дубовых столов вокруг чёрной воронки',
+    skyColor: new THREE.Color(0x3f3c37),
+    fogNearColor: new THREE.Color(0x252320),
+    fogHorizonColor: new THREE.Color(0x4c4842),
+    abyssColor: new THREE.Color(0x040403),
+    shaftColor: new THREE.Color(0x9e9587),
+    woodTint: new THREE.Color(0.80, 0.75, 0.70),
+    hemiSkyColor: new THREE.Color(0x918a7e),
+    hemiGroundColor: new THREE.Color(0x13110f),
+    hemiIntensity: 0.90,
+    dirColor: new THREE.Color(0xb8afa0),
+    dirIntensity: 0.88,
+    fogDensity: 0.0088,
+    exposure: 0.97,
+    droneDarkness: 0.74,
+    droneDissonance: 0.64,
+    fluorescentHum: 0.08,
+    highLatticeAir: 0.36,
+  },
 };
 
 export interface ZoneSample {
@@ -260,14 +338,31 @@ const DEEP_ZONES: ZoneId[] = [
   'vertigo_canyon',
   'fluorescent_void',
   'catalog_well',
+  'monolith_collapse',
+  'paper_bindery',
+  'reading_amphitheater',
 ];
 
 const ENTRANCE_FRONT_Z = -2.60;
 
+/**
+ * Samples the architectural sub-space archetype inside ANY zone so existing and new zones
+ * continuously vary between dense corridors, open vertical shafts, fallen diagonal ramps,
+ * and chasm-facing overlook balconies.
+ */
+export function sampleSubSpaceAt(wx: number, wz: number, seed: number): SubSpaceType {
+  const n1 = fbm2D(wx * 0.032 + 11.4, wz * 0.032 - 7.9, seed + 811, 2);
+  const n2 = fbm2D(wx * 0.027 - 23.1, wz * 0.027 + 15.6, seed + 829, 2);
+  if (n1 > 0.65) return 'shaft_well';
+  if (n1 < 0.34 && n2 > 0.54) return 'fallen_ramp';
+  if (n2 < 0.33) return 'overlook_balcony';
+  return 'corridor';
+}
+
 export function sampleZoneAt(wx: number, wz: number, seed: number): ZoneSample {
   const distEntrance = Math.hypot(wx, wz - ENTRANCE_FRONT_Z);
 
-  if (distEntrance < 36.0) {
+  if (distEntrance < 34.0) {
     return {
       primary: 'entrance_amber',
       secondary: 'entrance_amber',
@@ -276,10 +371,10 @@ export function sampleZoneAt(wx: number, wz: number, seed: number): ZoneSample {
     };
   }
 
-  // Domain-warped Voronoi territories (~94m cell spacing so all 9 sectors appear organically during runs!)
-  const scale = 1.0 / 94.0;
-  const warpX = (fbm2D(wx * 0.013, wz * 0.013, seed + 401, 2) - 0.5) * 0.52;
-  const warpZ = (fbm2D(wx * 0.013 + 31.7, wz * 0.013 - 19.3, seed + 409, 2) - 0.5) * 0.52;
+  // Domain-warped Voronoi territories (~82m cell spacing so all 12 sectors appear organically!)
+  const scale = 1.0 / 82.0;
+  const warpX = (fbm2D(wx * 0.014, wz * 0.014, seed + 401, 2) - 0.5) * 0.52;
+  const warpZ = (fbm2D(wx * 0.014 + 31.7, wz * 0.014 - 19.3, seed + 409, 2) - 0.5) * 0.52;
 
   const px = wx * scale + warpX;
   const pz = (wz - ENTRANCE_FRONT_Z) * scale + warpZ;
@@ -304,7 +399,7 @@ export function sampleZoneAt(wx: number, wz: number, seed: number): ZoneSample {
 
       const d = Math.hypot(px - jx, pz - jz);
 
-      // Surround the Entrance with diverse sectors so exploring forward, left, right, or deeper reveals all new biomes!
+      // Arrange all 11 deep zones in the first rings around Entrance, then hash seamlessly beyond!
       let cellZone: ZoneId;
       if (cx === 0 && cz === -1) {
         cellZone = 'enclosed_portals';
@@ -313,15 +408,21 @@ export function sampleZoneAt(wx: number, wz: number, seed: number): ZoneSample {
       } else if (cx === 1 && cz === -1) {
         cellZone = 'cathedral_atrium';
       } else if (cx === 0 && cz === -2) {
-        cellZone = 'tilted_subsidence';
+        cellZone = 'monolith_collapse';
       } else if (cx === -1 && cz === -2) {
-        cellZone = 'lattice_canopy';
+        cellZone = 'paper_bindery';
       } else if (cx === 1 && cz === -2) {
-        cellZone = 'fluorescent_void';
+        cellZone = 'reading_amphitheater';
       } else if (cx === 2 && cz === -1) {
         cellZone = 'vertigo_canyon';
-      } else if ((cx === -2 && cz === -1) || (cx === 0 && cz === -3)) {
+      } else if (cx === -2 && cz === -1) {
         cellZone = 'catalog_well';
+      } else if (cx === 0 && cz === -3) {
+        cellZone = 'tilted_subsidence';
+      } else if (cx === -1 && cz === -3) {
+        cellZone = 'lattice_canopy';
+      } else if (cx === 1 && cz === -3) {
+        cellZone = 'fluorescent_void';
       } else {
         const idx = Math.floor(hash2i(cx, cz, seed + 619) * DEEP_ZONES.length) % DEEP_ZONES.length;
         cellZone = DEEP_ZONES[idx];
@@ -339,8 +440,8 @@ export function sampleZoneAt(wx: number, wz: number, seed: number): ZoneSample {
     }
   }
 
-  if (distEntrance < 58.0) {
-    const t = smoothRange(36.0, 58.0, distEntrance);
+  if (distEntrance < 54.0) {
+    const t = smoothRange(34.0, 54.0, distEntrance);
     const seam = Math.sin(t * Math.PI);
     return {
       primary: t < 0.5 ? 'entrance_amber' : bestZone1,
