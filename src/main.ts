@@ -667,6 +667,7 @@ class LiminalLibraryGame {
       k
     );
 
+    this.sound.updateRecordedStudy(this.camera.position.x,this.camera.position.y,this.camera.position.z,this.camera.rotation.y);
     this.sound.setZoneAmbience(sample.primary,sample.secondary,sample.blend,((sampleSpaceSurface(this.camera.position.x,this.camera.position.z,this.world.getSeed())?.roof??60)-this.camera.position.y)>18?1:.1);
     this.sound.setZoneAudioMood(
       this.blendedZone.droneDarkness,

@@ -13,6 +13,7 @@ export default defineConfig({
     allowedHosts: true,
   },
   build: {
+    rollupOptions:{input:{game:'index.html',study:'study.html'}},
     target: 'es2022',
     sourcemap: false,
     chunkSizeWarningLimit: 1500,

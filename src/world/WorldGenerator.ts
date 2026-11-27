@@ -1,3 +1,4 @@
+import {libraryStudyEnabled} from './LibraryStudy';
 import { findCornerShadow } from './CornerPresence';
 import { sampleSpaceSurface, spacesInBounds, type SpaceMaterial } from './SpatialArchitecture';
 import { sampleRegion } from './RegionLayout';
@@ -456,6 +457,7 @@ export class WorldGenerator {
   }
 
   private buildEntranceArchitecture(): void {
+    if(libraryStudyEnabled()){this.entranceColliders=[];return;}
     this.entranceReflector?.dispose();
     this.disposeGroupInstanced(this.entranceGroup);
     this.entranceGroup.clear();

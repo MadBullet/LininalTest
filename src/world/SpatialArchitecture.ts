@@ -1,3 +1,4 @@
+import {createLibraryStudy,libraryStudyEnabled} from './LibraryStudy';
 import { encloseSpace } from './InteriorEnvelope';
 import { hash2i } from '../math/SeededRandom';
 import type { ZoneId } from './ZoneSystem';
@@ -224,6 +225,9 @@ export function createSpace(mx:number,mz:number,seed:number,forcedZone?:ZoneId):
  return result;
 }
 export function getSpace(mx:number,mz:number,seed:number):SpaceLayout {
+ const study=libraryStudyEnabled();
+ if(study&&(mx!==0||mz!==0))return {mx,mz,zone:'entrance_amber',variant:0,volumes:[],nodes:[],links:[],ports:[]};
+ if(study&&mx===0&&mz===0){const key='library-study';let value=cache.get(key);if(!value){value=createLibraryStudy();cache.set(key,value);}return value;}
  const key=`${mx},${mz},${seed}`;let value=cache.get(key);if(value)return value;
  value=createSpace(mx,mz,seed);if(cache.size>=64)cache.delete(cache.keys().next().value!);cache.set(key,value);return value;
 }

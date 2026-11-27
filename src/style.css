@@ -495,3 +495,5 @@ body {
 .setting-row > label { min-width:0; }
 .setting-row > select { min-width:0; max-width:65%; }
 @media(max-width:520px) { .setting-row { flex-wrap:wrap; } .setting-row > select { max-width:100%; } .audio-settings { grid-template-columns:minmax(0,1fr); } }
+
+.study-link { color:#c9b38d; font-size:13px; }

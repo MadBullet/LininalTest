@@ -1,3 +1,5 @@
+import {RecordedStudy} from './RecordedStudy';
+import {libraryStudyEnabled,createLibraryStudy} from '../world/LibraryStudy';
 import { ZoneAmbience } from './ZoneAmbience';
 import type { ZoneId } from '../world/ZoneSystem';
 import { clamp, lerp } from '../math/SeededRandom';
@@ -55,6 +57,8 @@ export class SoundEngine {
   private latticeAirGain: GainNode | null = null;
   private filamentBuzzGain: GainNode | null = null;
 
+  private studyVolumes:ReturnType<typeof createLibraryStudy>['volumes']|null=null;
+  private recordedStudy:RecordedStudy|null=null;
   private zoneAmbience:ZoneAmbience|null=null;
   private initialized = false;
   private legacyBedsMuted=false;
@@ -135,7 +139,8 @@ export class SoundEngine {
     this.setupContinuousAmbience();
     this.legacyBedsMuted=false;
     const zoneWet=this.ctx.createGain();zoneWet.gain.value=0;zoneWet.connect(this.reverbNode);
-    this.zoneAmbience=new ZoneAmbience(this.ctx,this.noiseBuffer,this.dryGain,zoneWet);
+    if(libraryStudyEnabled()){this.recordedStudy=new RecordedStudy(this.ctx,this.dryGain,this.reverbNode);void this.recordedStudy.load();}
+    else this.zoneAmbience=new ZoneAmbience(this.ctx,this.noiseBuffer,this.dryGain,zoneWet);
 
     this.initialized = true;
   }
@@ -272,6 +277,18 @@ export class SoundEngine {
     if(this.legacyBedsMuted)return;this.legacyBedsMuted=true;
     const now=this.ctx.currentTime;
     for(const gain of [this.droneGain,this.dissonanceGain,this.fluorescentGain,this.latticeAirGain,this.filamentBuzzGain]) gain?.gain.setTargetAtTime(0,now,1.5);
+  }
+
+  public updateRecordedStudy(x:number,y:number,z:number,yaw:number):void {
+    if(!this.recordedStudy)return;
+    const volumes=this.studyVolumes??(this.studyVolumes=createLibraryStudy().volumes);
+    this.recordedStudy.setListener({x,y,z},yaw);
+    this.recordedStudy.update((a,b)=>{
+      // Segment samples against the same physical shelves, not a zone-wide muffler.
+      for(let t=.06;t<.95;t+=.04){const x=a.x+(b.x-a.x)*t,y=a.y+(b.y-a.y)*t,z=a.z+(b.z-a.z)*t;
+        if(volumes.some(v=>v.solid&&Math.abs(x-v.x)<v.w/2&&Math.abs(y-v.y)<v.h/2&&Math.abs(z-v.z)<v.d/2))return true;
+      }return false;
+    });
   }
 
   public setZoneAmbience(primary:ZoneId,secondary:ZoneId,blend:number,openness=0):void {
