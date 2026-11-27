@@ -473,3 +473,14 @@ body {
   justify-content: center;
   gap: 12px;
 }
+
+/* Native co-op transport lobby; remains explicitly labelled as work in progress. */
+.coop-lobby { margin-top: 18px; border-top: 1px solid #60584b; padding-top: 12px; font-size: 13px; }
+.coop-lobby summary { cursor: pointer; }
+.coop-lobby label { display: flex; justify-content: space-between; gap: 12px; margin: 8px 0; }
+.coop-lobby input { min-width: 0; max-width: 200px; background: #181714; color: #d5cbbb; border: 1px solid #60584b; padding: 5px; }
+.coop-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.coop-lobby button { background: #29261f; border: 1px solid #60584b; color: #d5cbbb; padding: 8px; cursor: pointer; }
+.coop-lobby button:disabled { opacity: .45; cursor: default; }
+.coop-lobby [data-status] { overflow-wrap: anywhere; }
+.menu-panel { max-height: calc(100dvh - 40px); overflow-y: auto; }

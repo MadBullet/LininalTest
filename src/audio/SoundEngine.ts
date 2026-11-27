@@ -1,3 +1,5 @@
+import { ZoneAmbience } from './ZoneAmbience';
+import type { ZoneId } from '../world/ZoneSystem';
 import { clamp, lerp } from '../math/SeededRandom';
 
 export type SurfaceMaterial = 'marble' | 'wood';
@@ -21,6 +23,7 @@ export class SoundEngine {
   private latticeAirGain: GainNode | null = null;
   private filamentBuzzGain: GainNode | null = null;
 
+  private zoneAmbience:ZoneAmbience|null=null;
   private initialized = false;
   private muted = false;
   private volume = 0.82;
@@ -85,6 +88,8 @@ export class SoundEngine {
     this.noiseBuffer = this.createPinkBrownNoiseBuffer(4.5);
     this.vocalSatCurve = this.createVocalSaturationCurve();
     this.setupContinuousAmbience();
+    const zoneWet=this.ctx.createGain();zoneWet.gain.value=0;zoneWet.connect(this.reverbNode);
+    this.zoneAmbience=new ZoneAmbience(this.ctx,this.noiseBuffer,this.dryGain,zoneWet);
 
     this.initialized = true;
   }
@@ -333,22 +338,13 @@ export class SoundEngine {
     seamIntensity: number
   ): void {
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
-    const now = this.ctx.currentTime;
-    const effDiss = clamp(dissonance + seamIntensity * 0.35, 0, 1);
+    // Legacy continuous beds are muted: zone-specific material/air layers replace them.
+    const now=this.ctx.currentTime;
+    for(const gain of [this.droneGain,this.dissonanceGain,this.fluorescentGain,this.latticeAirGain,this.filamentBuzzGain]) gain?.gain.setTargetAtTime(0,now,1.5);
+  }
 
-    if (this.droneGain) {
-      this.droneGain.gain.setTargetAtTime((0.11 + darkness * 0.09)*(1-this.roomAnticipation*.75), now, 1.2);
-    }
-    if (this.dissonanceGain && this.dissonanceFilter) {
-      this.dissonanceGain.gain.setTargetAtTime((0.015 + effDiss * 0.095)*(1-this.roomAnticipation*.65), now, 1.2);
-      this.dissonanceFilter.frequency.setTargetAtTime(150 + effDiss * 210, now, 0.5);
-    }
-    if (this.fluorescentGain) {
-      this.fluorescentGain.gain.setTargetAtTime(fluorescentHum * 0.085*(1-this.roomAnticipation*.8), now, 1.2);
-    }
-    if (this.latticeAirGain) {
-      this.latticeAirGain.gain.setTargetAtTime((0.005 + highLatticeAir * 0.048)*(1-this.roomAnticipation*.9), now, 1.2);
-    }
+  public setZoneAmbience(primary:ZoneId,secondary:ZoneId,blend:number,openness=0):void {
+    this.zoneAmbience?.update(primary,secondary,blend,this.presenceIntensity,this.roomAnticipation,openness);
   }
 
   public setPresenceContext(intensity:number, anticipation:number, inside:boolean): void {
@@ -1858,6 +1854,17 @@ export class SoundEngine {
       osc1.stop(now + 2.5);
       osc2.stop(now + 2.5);
     }
+  }
+
+  public playRemoteFootstep(pan:number,distance:number,occluded:boolean):void {
+    if(!this.ctx||!this.initialized||distance>30)return;
+    const now=this.ctx.currentTime,source=this.ctx.createBufferSource(),filter=this.ctx.createBiquadFilter(),gain=this.ctx.createGain(),stereo=this.ctx.createStereoPanner();
+    source.buffer=this.noiseBuffer;filter.type='lowpass';filter.frequency.value=occluded?360:Math.max(500,1700-distance*35);
+    stereo.pan.value=clamp(pan,-1,1);gain.gain.setValueAtTime(.0001,now);
+    gain.gain.exponentialRampToValueAtTime(.085/(1+distance*.22)*(occluded?.38:1),now+.018);
+    gain.gain.exponentialRampToValueAtTime(.0001,now+.17);
+    source.connect(filter).connect(gain).connect(stereo);stereo.connect(this.dryGain);stereo.connect(this.reverbNode);
+    source.start(now,Math.random()*2,.2);source.stop(now+.21);
   }
 
   public playFootstep(surface: SurfaceMaterial, isSprinting: boolean, stepParity: number): void {

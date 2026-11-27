@@ -252,6 +252,7 @@ export class PlayerController {
     this.sound.playFlashlight(this.flashlightOn);
   }
 
+  public getFlashlightFocus():number{return this.focusAmount;}
   public isFlashlightOn(): boolean {
     return this.flashlightOn;
   }
@@ -262,6 +263,11 @@ export class PlayerController {
     this.crouchPressedEdge = false;
   }
 
+  public getNetworkMotion():string {
+    if(this.isMantling)return 'mantle';if(this.wallrunMode!=='none')return 'wallrun';
+    if(this.isSliding)return 'slide';if(!this.grounded)return 'jump';
+    return Math.hypot(this.velocity.x,this.velocity.z)>.3?'walk':'idle';
+  }
   public resetToEntrance(): void {
     this.feetPos.set(0, 0.02, 5.2);
     this.velocity.set(0, 0, 0);

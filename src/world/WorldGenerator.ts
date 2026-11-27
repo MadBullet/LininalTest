@@ -1,3 +1,4 @@
+import { sampleRegion } from './RegionLayout';
 import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import {
@@ -177,11 +178,15 @@ export class WorldGenerator {
   // Peripheral Shadow Presence ("краем глаза")
   private shadowGroup = new THREE.Group();
   private shadowBodyMats: THREE.ShaderMaterial[] = [];
-  private projectiles: Array<{mesh: THREE.Mesh; velocity: THREE.Vector3; age: number; returning: boolean}> = [];
+  private projectiles: Array<{mesh: THREE.Mesh; velocity: THREE.Vector3; age: number; returning: boolean; sleeping?: boolean}> = [];
   private bookThrowCooldown = 0;
   private returnThrows: Array<{delay: number; origin: THREE.Vector3; target: THREE.Vector3}> = [];
   private fragile: Array<{mesh: THREE.Mesh; col: AABBCollider; timer: number; fallen: boolean; homeY: number}> = [];
   private presenceDirector = new PresenceDirector();
+  public parkourBusy=false;
+  private tailStepDelay=0;
+  private tailSteps=0;
+  private tailCooldown=0;
   private presencePreviousPos: THREE.Vector3 | null = null;
   private roomAnticipation = 0;
   private orbitStep: {remaining:number; delay:number; phase:number} | null = null;
@@ -627,6 +632,19 @@ export class WorldGenerator {
     if(!nearMainRoute(gx,gz,2) && !c.mainRoute && cascadeDistance>0&&cascadeDistance<12) {
       const edge=this.evaluateBaseCell(clamp(gx,-8,8),clamp(gz,-22,4));
       c.topY=lerp(clamp(edge.topY,c.topY-1.2,c.topY+1.2),c.topY,smoothRange(0,12,cascadeDistance));
+    }
+    // v0.06: replace the universal avenue mask with region-scale connected architecture.
+    if(Math.hypot(wx,wz)>48 && !room?.inside && !approach) {
+      const region=sampleRegion(gx,gz,this.seed);
+      const base=-Math.min(13,Math.max(0,Math.hypot(wx,wz-ENTRANCE_FRONT_Z)-4)*.055);
+      c.occupied=region.occupied;c.pierceCeiling=region.wall;
+      c.mainRoute=region.route&&(region.family==='hall'?(mod(gx,32)===0||mod(gz,32)===0||mod(gx,128)>=126||mod(gz,128)>=126):(mod(gx,16)===8||mod(gz,16)===8||mod(gx,128)<=1||mod(gz,128)<=1||mod(gx,128)>=126||mod(gz,128)>=126));
+      c.widePlatform=region.route;c.topY=base+region.height;
+      c.ceilingBottomY=base+region.ceiling;c.slideBeamBottomY=null;
+      c.hasIronRailing=false;c.isBookFloor=c.zoneId==='pale_birch_vault'&&region.route;
+      c.orientation=region.family==='maze'?(mod(gx,16)>=7&&mod(gx,16)<=9?'Z':'X'):(mod(gx,32)<=1?'Z':'X');
+      c.hasOpenLatticeTruss=c.zoneId==='lattice_canopy'&&region.family==='hall';
+      if(region.family==='maze'&&region.route&&mod(gx,32)===8&&mod(gz,32)===8&&hash2i(gx,gz,this.seed+26111)>.55) c.slideBeamBottomY=c.topY+1.1;
     }
     if(this.ceilingHolePos.active && Math.abs(wx-this.ceilingHolePos.x)<3.4 && Math.abs(wz-this.ceilingHolePos.z)<3.4) {
       c.ceilingBottomY=null;c.hasOpenLatticeTruss=false;c.hasFluorescentTube=false;
@@ -1407,7 +1425,8 @@ export class WorldGenerator {
   ): void {
     if(active) {
       this.updatePresence(dt,playerPos,camForward,camRight);
-      this.updateLooseObjects(dt, playerPos, camRight);
+      this.updateDisturbances(dt,playerPos);
+      if(this.coopRole!=='guest') this.updateLooseObjects(dt, playerPos, camRight);
     }
     const centerCx = Math.floor(playerPos.x / CHUNK_SIZE);
     const centerCz = Math.floor((playerPos.z - FIRST_ROW_Z) / CHUNK_SIZE);
@@ -1428,6 +1447,14 @@ export class WorldGenerator {
       }
     }
 
+    if(this.coopRole==='host'&&this.remotePlayerPos) {
+      const rcx=Math.floor(this.remotePlayerPos.x/CHUNK_SIZE),rcz=Math.floor((this.remotePlayerPos.z-FIRST_ROW_Z)/CHUNK_SIZE);
+      for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++) {
+        const cx=rcx+dx,cz=rcz+dz,key=`${cx},${cz}`;
+        if(!neededNear.has(key)&&!this.nearChunks.has(key)) missingCoords.push({cx,cz,d2:dx*dx+dz*dz});
+        neededNear.add(key);
+      }
+    }
     for (const [key, chunk] of this.nearChunks.entries()) {
       if (!neededNear.has(key)) {
         this.removeNearChunk(chunk);
@@ -1499,6 +1526,10 @@ export class WorldGenerator {
     for (const b of this.projectiles) this.scene.remove(b.mesh);
     this.projectiles = [];
     this.returnThrows = [];
+    this.brokenLedges?.clear();
+    this.mutableJournal?.clear();
+    for(const d of this.disturbances??[])this.scene.remove(d.group);
+    this.disturbances=[];
     this.presenceDirector = new PresenceDirector();
     this.presencePreviousPos = null;
     this.visitedPresenceSites.clear();
@@ -1925,7 +1956,7 @@ export class WorldGenerator {
           minZ: seg.cz - seg.sz * 0.5,
           maxZ: seg.cz + seg.sz * 0.5,
           surface: 'wood',
-          climbable: !seg.pierceCeiling,
+          climbable: true, // Tall book walls are valid wallrun surfaces, not merely scenery.
         };
         colliders.push(col);
         this.insertColliderIntoGrid(col);
@@ -2208,6 +2239,7 @@ export class WorldGenerator {
 
     this.buildZoneDetails(group, colliders, plaques, startGx, startGz);
     this.scene.add(group);
+    for(const m of mutables)if(this.mutableJournal?.has(`${m.posA.x},${m.posA.z}`))this.setMutableState(m,this.mutableJournal.get(`${m.posA.x},${m.posA.z}`)!);
     return { key, cx, cz, group, colliders, flickers, mutables, plaques, whispers };
   }
 
@@ -2706,6 +2738,7 @@ export class WorldGenerator {
 
       // 3. Dramatic Behind-Your-Back Wall & Passageway Shifts!
       for (const mut of chunk.mutables) {
+        if(this.coopRole==='guest')continue;
         const curPos = mut.mesh.position;
         const dist = curPos.distanceTo(playerPos);
         if (dist > 21.0 || dist < 2.8) continue;
@@ -2725,6 +2758,7 @@ export class WorldGenerator {
           if (this.presenceDirector.intensity > .7 && mut.behindTimer > 2.5 && this.globalRealityShiftCooldown <= 0) {
             this.globalRealityShiftCooldown = 11.0 + Math.random() * 11.0;
             mut.stateB = !mut.stateB;
+            this.mutableJournal?.set(`${mut.posA.x},${mut.posA.z}`,mut.stateB);
             mut.seenCurrentState = false;
             mut.behindTimer = 0;
 
@@ -2963,6 +2997,43 @@ export class WorldGenerator {
 
   public getRoomAnticipation(): number { return this.roomAnticipation; }
 
+  private disturbances:Array<{group:THREE.Group;age:number;paper:boolean}>=[];
+  public onSharedImpact:((value:{kind:'impact';x:number;y:number;z:number;speed:number;returning:boolean})=>void)|null=null;
+  public onSharedDisturbance:((value:{kind:'disturbance';paper:boolean;x:number;y:number;z:number;yaw:number})=>void)|null=null;
+  public showDisturbance(value:{paper:boolean;x:number;y:number;z:number;yaw:number}):void {
+    if(this.disturbances.length>=8)return;
+    const group=new THREE.Group();group.position.set(value.x,value.y,value.z);group.rotation.y=value.yaw;
+    for(let i=0;i<5;i++) {
+      const mesh=new THREE.Mesh(value.paper?this.paperSheetGeo:this.centerBoxGeo,value.paper?this.paperMat:this.bookPropMat);
+      mesh.position.set((i-2)*.24,0,0);mesh.scale.set(value.paper?.3:.17,value.paper?.6:.24,value.paper?1:.3);
+      group.add(mesh);
+    }
+    const attachment=(x:number,y:number,z:number,sx:number,sy:number,sz:number)=>{
+      const support=new THREE.Mesh(this.centerBoxGeo,this.woodMat);support.position.set(x,y,z);support.scale.set(sx,sy,sz);group.add(support);
+    };
+    if(value.paper)attachment(0,.6,-.2,1.4,.06,.6);
+    else {attachment(0,-.16,-.22,1.4,.08,.65);attachment(.48,-.94,-.22,.4,.08,.65);}
+    this.scene.add(group);this.disturbances.push({group,age:0,paper:value.paper});this.sound.playBookRustleVariant(value.paper?1:3,0);
+  }
+  private updateDisturbances(dt:number,player:THREE.Vector3):void {
+    for(let j=this.disturbances.length-1;j>=0;j--) {
+      const d=this.disturbances[j];d.age+=dt;
+      d.group.children.slice(0,5).forEach((mesh,i)=>{
+        const t=Math.max(0,d.age-i*.22);
+        if(d.paper) {mesh.rotation.x=Math.sin(Math.min(t,2)*Math.PI)*.65;mesh.position.z=Math.sin(Math.min(t,2)*Math.PI)*.25;}
+        else {mesh.position.z=Math.min(.65,t*.55);if(i===4&&t>1.2){mesh.position.y=-Math.min(.75,(t-1.2)**2*2);mesh.rotation.x=Math.min(Math.PI/2,(t-1.2)*2);}}
+      });
+      if(d.age>90&&d.group.position.distanceTo(player)>30){this.scene.remove(d.group);this.disturbances.splice(j,1);}
+    }
+  }
+  private spatialPresenceStep(source:THREE.Vector3,player:THREE.Vector3,right:THREE.Vector3):void {
+    const origin=player.clone().add(new THREE.Vector3(0,1.3,0)),delta=source.clone().sub(origin),distance=delta.length();
+    const candidates:AABBCollider[]=[];
+    this.queryCollidersNear(Math.min(origin.x,source.x),Math.max(origin.x,source.x),Math.min(origin.z,source.z),Math.max(origin.z,source.z),candidates);
+    const ray=new THREE.Ray(origin,delta.clone().normalize()),hit=new THREE.Vector3();
+    const occluded=candidates.some(c=>ray.intersectBox(new THREE.Box3(new THREE.Vector3(c.minX,c.minY,c.minZ),new THREE.Vector3(c.maxX,c.maxY,c.maxZ)),hit)&&hit.distanceTo(origin)<distance-.2);
+    this.sound.playRemoteFootstep(delta.normalize().dot(right),distance,Boolean(occluded));
+  }
   private updatePresence(dt:number, player:THREE.Vector3, forward:THREE.Vector3, right:THREE.Vector3): void {
     const moving=this.presencePreviousPos ? player.distanceToSquared(this.presencePreviousPos)>dt*dt*.12 : false;
     if(!this.presencePreviousPos) this.presencePreviousPos=player.clone();
@@ -2973,18 +3044,48 @@ export class WorldGenerator {
     this.roomAnticipation=lerp(this.roomAnticipation,target,1-Math.exp(-dt*.7));
     this.sound.setPresenceContext(this.presenceDirector.intensity,this.roomAnticipation,Boolean(room?.inside));
     const events=this.presenceDirector.update(dt,moving);
+    this.tailCooldown-=dt;this.tailStepDelay-=dt;
+    if(this.presenceDirector.intensity>.7&&moving&&this.tailCooldown<=0) {this.tailSteps=3+Math.floor(Math.random()*3);this.tailStepDelay=.35;this.tailCooldown=24+Math.random()*23;}
+    if(this.tailSteps>0&&this.tailStepDelay<=0&&!this.parkourBusy) {
+      const distance=Math.random()<.15?1.5+Math.random()*1.5:4+Math.random()*4;
+      const source=player.clone().addScaledVector(forward,-distance).addScaledVector(right,Math.sin(this.tailSteps)*.7);
+      this.spatialPresenceStep(source,player,right);
+      this.tailSteps--;this.tailStepDelay=moving?.47+Math.random()*.08:.7;
+      if(!moving)this.tailSteps=0;
+    }
     for(const event of events) {
-      if(this.roomAnticipation>.5) continue;
-      if(event==='extra_step') this.sound.playFootstepRustleVariant(2,(Math.random()<.5?-1:1)*.7);
+      if(this.parkourBusy || (this.roomAnticipation>.5&&Math.random()<.4)) continue;
+      if(event==='extra_step') this.spatialPresenceStep(player.clone().addScaledVector(forward,-(Math.random()<.2?2:6)),player,right);
       else if(event==='orbit_steps') this.orbitStep={remaining:4,delay:.9,phase:Math.random()*6.28};
       else if(event==='peripheral') this.shadowSpawnCooldown=0;
-      else this.spawnVisualPresence(event,player,forward,right);
+      else if(event==='paper_flutter'||event==='book_recede') {
+        if(this.coopRole==='guest') continue;
+        // Pick actual architecture rather than a floating prop in empty space.
+        let target:THREE.Vector3|null=null;let targetYaw=0;
+        for(let step=3;step<10&&!target;step++) {
+          const p=player.clone().addScaledVector(forward,step).addScaledVector(right,5);
+          const gx=Math.round(p.x/GRID_PITCH),gz=Math.round((p.z-FIRST_ROW_Z)/GRID_PITCH),cell=this.evaluateGridCell(gx,gz);
+          if(cell.occupied&&cell.pierceCeiling) {
+            for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+              const neighbour=this.evaluateGridCell(gx+dx,gz+dz);
+              if(neighbour.occupied&&!neighbour.pierceCeiling&&Math.abs(neighbour.topY-player.y)<2) {
+                target=new THREE.Vector3(gx*GRID_PITCH+dx*.55,player.y+1.3,FIRST_ROW_Z+gz*GRID_PITCH+dz*.55);targetYaw=Math.atan2(dx,dz);break;
+              }
+            }
+          }
+        }
+        if(target) {
+          const value={kind:'disturbance' as const,paper:event==='paper_flutter',x:target.x,y:target.y,z:target.z,yaw:targetYaw};
+          this.showDisturbance(value);this.onSharedDisturbance?.(value);
+        }
+      } else this.spawnVisualPresence(event,player,forward,right);
     }
-    if(this.roomAnticipation>.5) this.orbitStep=null;
+    if(this.parkourBusy) this.orbitStep=null;
     if(this.orbitStep) {
       const orbit=this.orbitStep;orbit.delay-=dt;
       if(orbit.delay<=0) {
-        this.sound.playFootstepRustleVariant(orbit.remaining%6,Math.sin(orbit.phase));
+        const source=new THREE.Vector3(player.x+Math.cos(orbit.phase)*6,player.y,player.z+Math.sin(orbit.phase)*6);
+        this.spatialPresenceStep(source,player,right);
         orbit.phase+=1.15;orbit.delay=.75+Math.random()*.55;orbit.remaining--;
         if(orbit.remaining===0) this.orbitStep=null;
       }
@@ -3048,7 +3149,68 @@ export class WorldGenerator {
     return Math.max(roomDistortion,this.shadowActive ? clamp(1-pos.distanceTo(this.shadowGroup.position)/30,0,.85):0);
   }
 
+  public findRecoveryPosition(near: THREE.Vector3): THREE.Vector3 | null {
+    const candidates:AABBCollider[]=[];
+    this.queryCollidersNear(near.x-8,near.x+8,near.z-8,near.z+8,candidates);
+    const surfaces=[...new Set(candidates)].filter(c=>c.maxX-c.minX>.85&&c.maxZ-c.minZ>.85&&Math.abs(c.maxY-near.y)<3);
+    surfaces.sort((a,b)=>Math.hypot((a.minX+a.maxX)/2-near.x,(a.minZ+a.maxZ)/2-near.z)-Math.hypot((b.minX+b.maxX)/2-near.x,(b.minZ+b.maxZ)/2-near.z));
+    for(const c of surfaces) {
+      const p=new THREE.Vector3(clamp(near.x,c.minX+.36,c.maxX-.36),c.maxY+.02,clamp(near.z,c.minZ+.36,c.maxZ-.36));
+      if(!candidates.some(o=>o!==c&&o.maxY>p.y+.05&&o.minY<p.y+1.85&&o.minX<p.x+.32&&o.maxX>p.x-.32&&o.minZ<p.z+.32&&o.maxZ>p.z-.32)) return p;
+    }
+    return null;
+  }
+
+  public coopRole:'host'|'guest'|null=null;
+  public remotePlayerPos:THREE.Vector3|null=null;
+  private brokenLedges=new Set<string>();
+  private mutableJournal=new Map<string,boolean>();
+  public onCoopAction:((action:{kind:'throw';origin:number[];direction:number[]}|{kind:'ledge';position:number[]})=>void)|null=null;
+  private setMutableState(m:MutableWallShift,state:boolean):void {
+    if(m.stateB===state)return;
+    m.stateB=state;const target=state?m.posB:m.posA,rot=state?m.rotYB:m.rotYA;
+    m.mesh.position.copy(target);m.mesh.rotation.y=rot;m.crownMesh.position.set(target.x,target.y+m.sy,target.z);m.crownMesh.rotation.y=rot;
+    this.removeColliderFromGrid(m.collider);
+    Object.assign(m.collider,{minX:target.x-m.sx/2,maxX:target.x+m.sx/2,minY:target.y,maxY:target.y+m.sy+.14,minZ:target.z-m.sz/2,maxZ:target.z+m.sz/2});
+    this.insertColliderIntoGrid(m.collider);
+  }
+  public captureLooseState(): {books:number[][];ledges:number[][];mutables:number[][];disturbances:number[][]} {
+    const mutables:number[][]=[];
+    for(const chunk of this.nearChunks.values())for(const m of chunk.mutables)mutables.push([m.posA.x,m.posA.z,m.stateB?1:0]);
+    return {disturbances:(this.disturbances??[]).map(d=>[d.paper?1:0,d.group.position.x,d.group.position.y,d.group.position.z,d.group.rotation.y,d.age]),mutables:mutables.slice(0,256),books:this.projectiles.map(b=>[b.mesh.position.x,b.mesh.position.y,b.mesh.position.z,b.mesh.rotation.x,b.mesh.rotation.y,b.mesh.rotation.z]),
+      ledges:this.fragile.filter(f=>f.timer>=0||f.fallen).slice(0,256).map(f=>[f.col.minX,f.col.minZ,f.fallen?-2:f.timer])};
+  }
+  public applyLooseState(state:{books:number[][];ledges:number[][];mutables:number[][];disturbances:number[][]}):void {
+    const disturbanceKey=(paper:boolean,x:number,y:number,z:number)=>`${paper}:${x},${y},${z}`;
+    const active=new Set(state.disturbances.map(v=>disturbanceKey(Boolean(v[0]),v[1],v[2],v[3])));
+    for(let i=this.disturbances.length-1;i>=0;i--) {const d=this.disturbances[i],p=d.group.position;if(!active.has(disturbanceKey(d.paper,p.x,p.y,p.z))){this.scene.remove(d.group);this.disturbances.splice(i,1);}}
+    for(const v of state.disturbances) {
+      let d=this.disturbances.find(d=>disturbanceKey(d.paper,d.group.position.x,d.group.position.y,d.group.position.z)===disturbanceKey(Boolean(v[0]),v[1],v[2],v[3]));
+      if(!d){this.showDisturbance({paper:Boolean(v[0]),x:v[1],y:v[2],z:v[3],yaw:v[4]});d=this.disturbances.at(-1);}
+      if(d)d.age=v[5];
+    }
+    for(const v of state.mutables) {
+      this.mutableJournal?.set(`${v[0]},${v[1]}`,Boolean(v[2]));
+      for(const chunk of this.nearChunks.values())for(const m of chunk.mutables)if(Math.abs(m.posA.x-v[0])<.001&&Math.abs(m.posA.z-v[1])<.001)this.setMutableState(m,Boolean(v[2]));
+    }
+    while(this.projectiles.length>state.books.length) this.scene.remove(this.projectiles.pop()!.mesh);
+    state.books.forEach((values,i)=>{
+      if(!this.projectiles[i]) {
+        const mesh=new THREE.Mesh(this.centerBoxGeo,this.bookPropMat);mesh.scale.set(.19,.055,.28);this.scene.add(mesh);
+        this.projectiles.push({mesh,velocity:new THREE.Vector3(),age:0,returning:false,sleeping:true});
+      }
+      const mesh=this.projectiles[i].mesh;mesh.position.fromArray(values);mesh.rotation.set(values[3],values[4],values[5]);
+    });
+    for(const v of state.ledges)if(v[2]===-2)this.brokenLedges.add(`${v[0]},${v[1]}`);
+    for(const v of state.ledges) for(const f of this.fragile) {
+      if(Math.abs(f.col.minX-v[0])>.001||Math.abs(f.col.minZ-v[1])>.001) continue;
+      if(v[2]===-2)this.brokenLedges.add(`${v[0]},${v[1]}`);
+      if(v[2]===-2&&!f.fallen) {f.fallen=true;f.mesh.visible=false;this.removeColliderFromGrid(f.col);}
+      else if(!f.fallen) {f.timer=v[2];f.mesh.rotation.z=.025+(1.25-f.timer)*.06;}
+    }
+  }
   public throwBook(origin: THREE.Vector3, direction: THREE.Vector3, returning = false): void {
+    if(this.coopRole==='guest') {if(!returning) this.onCoopAction?.({kind:'throw',origin:origin.toArray(),direction:direction.toArray()});return;}
     if (this.projectiles.length >= 24 || (!returning && this.bookThrowCooldown > 0)) return;
     if (!returning) this.bookThrowCooldown = .55;
     const mesh = new THREE.Mesh(this.centerBoxGeo, this.bookPropMat);
@@ -3063,6 +3225,7 @@ export class WorldGenerator {
   }
 
   public stepOnFragileLedge(pos: THREE.Vector3): void {
+    if(this.coopRole==='guest') {this.onCoopAction?.({kind:'ledge',position:pos.toArray()});return;}
     for (const f of this.fragile) {
       const c = f.col;
       if (f.timer < 0 && !f.fallen && Math.abs(pos.y - c.maxY) < .18 && pos.x >= c.minX && pos.x <= c.maxX && pos.z >= c.minZ && pos.z <= c.maxZ) {
@@ -3084,6 +3247,7 @@ export class WorldGenerator {
       f.mesh.rotation.z = .025 + (1.25 - f.timer) * .06;
       if (f.timer <= 0) {
         f.fallen = true;
+        this.brokenLedges?.add(`${f.col.minX},${f.col.minZ}`);
         this.removeColliderFromGrid(f.col);
         f.mesh.visible = false;
         this.sound.playLedgeCollapse(clamp(f.mesh.position.clone().sub(player).normalize().dot(right), -1, 1));
@@ -3096,7 +3260,12 @@ export class WorldGenerator {
     const candidates: AABBCollider[] = [];
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const b = this.projectiles[i]; b.age += dt;
-      for (let k = 0; k < steps; k++) {
+      if(b.sleeping) {
+        const p=b.mesh.position;
+        this.queryCollidersNear(p.x-.1,p.x+.1,p.z-.1,p.z+.1,candidates);
+        if(!candidates.some(c=>p.x+.1>=c.minX&&p.x-.1<=c.maxX&&p.z+.1>=c.minZ&&p.z-.1<=c.maxZ&&Math.abs(p.y-.04-c.maxY)<.025)) b.sleeping=false;
+      }
+      for (let k = 0; k < steps && !b.sleeping; k++) {
         const prev = b.mesh.position.clone();
         b.velocity.y -= 15 * h;
         b.mesh.position.addScaledVector(b.velocity, h);
@@ -3106,21 +3275,46 @@ export class WorldGenerator {
           if (p.x + .1 < c.minX || p.x - .1 > c.maxX || p.z + .1 < c.minZ || p.z - .1 > c.maxZ || p.y + .04 < c.minY || p.y - .04 > c.maxY) continue;
           const speed = b.velocity.length();
           p.copy(prev);
-          if (prev.y >= c.maxY) b.velocity.y = Math.abs(b.velocity.y) * .32;
+          if (prev.y >= c.maxY) {
+            b.velocity.y = Math.abs(b.velocity.y) * .32;
+            if(speed < .9) {
+              p.y=c.maxY+.04; b.velocity.set(0,0,0); b.sleeping=true;
+              b.mesh.rotation.set(0,b.mesh.rotation.y,0);
+            }
+          }
           else if (prev.x < c.minX || prev.x > c.maxX) b.velocity.x *= -.45;
           else b.velocity.z *= -.45;
           b.velocity.multiplyScalar(.78);
-          if (speed > 1.3) this.sound.playBookImpact(p.clone().sub(player).normalize().dot(right), p.distanceTo(player), speed, b.returning);
+          if (speed > 1.3) {
+            this.sound.playBookImpact(p.clone().sub(player).normalize().dot(right), p.distanceTo(player), speed, b.returning);
+            this.onSharedImpact?.({kind:'impact',x:p.x,y:p.y,z:p.z,speed,returning:b.returning});
+          }
           break;
         }
       }
-      b.mesh.rotation.x += dt * 4; b.mesh.rotation.z += dt * 2.7;
+      if(!b.sleeping) {const spin=Math.min(1,b.velocity.length()/3); b.mesh.rotation.x += dt * 4*spin; b.mesh.rotation.z += dt * 2.7*spin;}
       if (b.age > 14 || b.mesh.position.y < -100) { this.scene.remove(b.mesh); this.projectiles.splice(i, 1); }
     }
   }
 
   private buildZoneDetails(group: THREE.Group, colliders: AABBCollider[], plaques: SwayingPlaque[], gx0: number, gz0: number): void {
     const batches = new Map<THREE.Material, THREE.Mesh[]>();
+    // Thin horizontal cross-sections approximate an oriented solid, not its enclosing AABB.
+    const tiltedSolid=(mesh:THREE.Mesh)=>{
+      const sx=mesh.scale.x,sy=mesh.scale.y,sz=mesh.scale.z,a=mesh.rotation.z;
+      const ca=Math.cos(a),sa=Math.sin(a),height=Math.abs(ca)*sy+Math.abs(sa)*sx;
+      for(let h=-height/2;h<height/2;h+=.12) {
+        const lo=Math.max(-height/2,h),hi=Math.min(height/2,h+.12),yy=(lo+hi)/2;
+        const xs:number[]=[];
+        for(const sign of [-1,1]) {
+          if(Math.abs(ca)>.0001) {const x=(sign*sx/2-sa*yy)/ca;const ly=-sa*x+ca*yy;if(Math.abs(ly)<=sy/2+.001)xs.push(x);}
+          if(Math.abs(sa)>.0001) {const x=(ca*yy-sign*sy/2)/sa;const lx=ca*x+sa*yy;if(Math.abs(lx)<=sx/2+.001)xs.push(x);}
+        }
+        if(xs.length<2)continue;
+        const col:AABBCollider={minX:mesh.position.x+Math.min(...xs),maxX:mesh.position.x+Math.max(...xs),minY:mesh.position.y+lo,maxY:mesh.position.y+hi,minZ:mesh.position.z-sz/2,maxZ:mesh.position.z+sz/2,surface:'wood',climbable:true};
+        colliders.push(col);this.insertColliderIntoGrid(col);
+      }
+    };
     const box = (x: number, y: number, z: number, sx: number, sy: number, sz: number, mat: THREE.Material, solid = false) => {
       if (solid) {
         const col: AABBCollider = {minX:x-sx/2,maxX:x+sx/2,minY:y-sy/2,maxY:y+sy/2,minZ:z-sz/2,maxZ:z+sz/2,surface:'wood',climbable:true};
@@ -3158,17 +3352,24 @@ export class WorldGenerator {
         box(wx,c.topY+1,wz,.035,.4,.035,this.ironMat);
         box(wx,c.topY+1.24,wz,.42,.12,.22,this.ironMat);
       }
-      if (c.zoneId === 'monolith_collapse' && h > .65 && !nearMainRoute(gx,gz,3) && !c.mainRoute) {
+      if (c.zoneId === 'monolith_collapse' && c.occupied && !c.pierceCeiling && h > .65 && !nearMainRoute(gx,gz,3) && !c.mainRoute) {
         // Leaning upper masses stop well above the traversable crowns; no false AABB walls.
         const m = box(wx,c.topY+26,wz,3.8,34,4.2,this.bookcaseMat);
         m.rotation.z = (.244 + h*.28) * (h > .82 ? 1 : -1);
+        // Foot of the leaning mass rests on a full-depth book foundation.
+        const half=Math.abs(Math.cos(m.rotation.z))*17+Math.abs(Math.sin(m.rotation.z))*1.9;
+        m.position.y=c.topY+half;
+        box(wx,c.topY-4,wz,22,8,5,this.bookcaseMat,true);
+        tiltedSolid(m);
       }
       if (!nearMainRoute(gx,gz,3) && !c.mainRoute && c.occupied && !c.pierceCeiling && !c.widePlatform && c.orientation === 'Z' && !this.evaluateGridCell(gx + 1, gz).occupied && h < .16 && Math.hypot(wx,wz) > 48) {
         const mesh = box(wx+.8,c.topY-.07,wz, .85,.12,.62,this.woodMat);
         mesh.rotation.z=.025; // weathered, visibly sagging cantilever, not a bridge
         const col: AABBCollider = {minX:wx+.38,maxX:wx+1.22,minY:c.topY-.14,maxY:c.topY,minZ:wz-.31,maxZ:wz+.31,surface:'wood',climbable:true};
         colliders.push(col); this.insertColliderIntoGrid(col);
-        this.fragile.push({mesh,col,timer:-1,fallen:false,homeY:c.topY});
+        const fallen=this.brokenLedges?.has(`${col.minX},${col.minZ}`)??false;
+        if(fallen){mesh.visible=false;this.removeColliderFromGrid(col);}
+        this.fragile.push({mesh,col,timer:fallen?0:-1,fallen,homeY:c.topY});
       }
     }
     // Architectural identity is expressed in large masses and negative space.
@@ -3189,7 +3390,7 @@ export class WorldGenerator {
       for(const side of [-1,1]) box(mx+side*9,y+17,mz,1.4,34,1.4,this.bookcaseMat,true);
       box(mx,y+32,mz,19,.8,1.5,this.bookcaseMat);
     } else if(mid.zoneId==='tilted_subsidence') {
-      for(const side of [-1,1]) {const rib=box(mx+side*9,y+10,mz,.8,18,1.2,this.bookcaseMat);rib.rotation.z=side*.16;}
+      for(const side of [-1,1]) {const rib=box(mx+side*9,y+10,mz,.8,18,1.2,this.bookcaseMat);rib.rotation.z=side*.16;rib.position.y=y+Math.cos(.16)*9+Math.sin(.16)*.4;box(mx+side*9,y-4,mz,5,8,2,this.bookcaseMat,true);tiltedSolid(rib);}
     } else if(mid.zoneId==='catalog_well') {
       for(let k=-1;k<=1;k++) box(mx+k*6,y+6,mz,.9,1.4,CHUNK_SIZE,this.catalogMat);
     } else if(mid.zoneId==='fluorescent_void') {

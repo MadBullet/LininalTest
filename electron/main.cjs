@@ -1,10 +1,13 @@
 const { app, BrowserWindow, dialog, ipcMain, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { installCoopIPC } = require('./coop-ipc.cjs');
 
 // Keep Chromium's default GPU policy. Forcing zero-copy/rasterization bypassed
 // driver fallbacks on machines that do not support these paths reliably.
 let mainWindow = null;
+const coop = installCoopIPC({ipcMain, getWindow: () => mainWindow, version: app.getVersion()});
+app.on('before-quit', () => { void coop.stop(); });
 let logPath;
 function log(event, details = {}) {
   try {
@@ -35,7 +38,8 @@ function createWindow() {
     win.webContents.setIgnoreMenuShortcuts(Boolean((input.control || input.meta) && isW));
     // Do not preventDefault here: crouch + forward must reach the renderer.
   });
-  win.on('closed', () => { if (mainWindow === win) mainWindow = null; });
+  win.on('closed', () => { if (mainWindow === win) { mainWindow = null; void coop.stop(); } });
+  win.webContents.on('did-start-loading', () => { void coop.stop(); });
   win.webContents.on('render-process-gone', async (_event, details) => {
     log('render-process-gone', details);
     if (win.isDestroyed()) return;

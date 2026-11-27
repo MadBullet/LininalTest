@@ -4,6 +4,7 @@ const vm = require('node:vm');
 const {EventEmitter} = require('node:events');
 async function test() {
   const app = new EventEmitter(), ipcMain = new EventEmitter(), logs=[];
+  ipcMain.handle = () => {};
   Object.assign(app,{whenReady:()=>Promise.resolve(),getPath:()=>'/diagnostics',getVersion:()=> '0.0.4.1',quit(){}});
   const windows=[]; let applicationMenu = undefined;
   class BrowserWindow extends EventEmitter {
@@ -17,7 +18,7 @@ async function test() {
   }
   const electron={app,BrowserWindow,ipcMain,Menu:{setApplicationMenu(menu){applicationMenu=menu;}},dialog:{showMessageBox:async()=>({response:0})}};
   vm.runInNewContext(fs.readFileSync('electron/main.cjs','utf8'),{
-    require(id){if(id==='electron')return electron;if(id==='fs')return {existsSync:()=>false,appendFileSync:(file,line)=>logs.push(line)};return require(id);},
+    require(id){if(id==='electron')return electron;if(id==='./coop-ipc.cjs')return require('../electron/coop-ipc.cjs');if(id==='fs')return {existsSync:()=>false,appendFileSync:(file,line)=>logs.push(line)};return require(id);},
     __dirname:require('node:path').resolve('electron'),console,process,
   });
   await Promise.resolve();

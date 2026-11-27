@@ -1,5 +1,14 @@
-const { ipcRenderer } = require('electron');
-// Diagnostics only: no Node API or general-purpose IPC bridge is exposed to game code.
+const { ipcRenderer, contextBridge } = require('electron');
+contextBridge.exposeInMainWorld('coop', {
+  send: payload => ipcRenderer.send('coop:send', payload),
+  request: request => ipcRenderer.invoke('coop:request', request),
+  onEvent: listener => {
+    const handler = (_event, payload) => listener(payload);
+    ipcRenderer.on('coop:event', handler);
+    return () => ipcRenderer.removeListener('coop:event', handler);
+  },
+});
+// No Node API or general-purpose IPC bridge is exposed to game code.
 window.addEventListener('error', (event) => {
   ipcRenderer.send('game-diagnostic', `error: ${event.message}\n${event.error?.stack || ''}`);
 });

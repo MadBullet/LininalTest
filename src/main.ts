@@ -1,3 +1,6 @@
+import { sampleRegion } from './world/RegionLayout';
+import { CoopSession } from './CoopSession';
+import { installCoopLobby } from './CoopLobby';
 import * as THREE from 'three';
 import { createProceduralTextureLibrary } from './graphics/ProceduralTextures';
 import { createAtmosphereUniforms } from './graphics/AtmosphereShader';
@@ -43,6 +46,7 @@ class LiminalLibraryGame {
   private particles: AtmosphereParticles;
   private postProcessing: PostProcessingPipeline;
   private player: PlayerController;
+  private coop: CoopSession;
   private atmosphere = createAtmosphereUniforms(CEILING_Y);
   private blendedZone = new BlendedZoneState();
 
@@ -152,6 +156,50 @@ class LiminalLibraryGame {
 
     this.world.preloadAround(this.player.feetPos);
 
+    this.coop = new CoopSession(this.scene, () => this.world.getSeed(), seed => {this.restartDream(seed,true);if(this.hasStartedOnce)this.resumeGame();}, () => {
+      this.world.coopRole=null;
+      this.pauseGame();
+      this.showSectorBanner('Соединение потеряно', 'Хост завершил сеанс. Вы вернулись в одиночный режим.');
+    });
+    this.coop.footstep=pos=>{
+      const delta=pos.clone().sub(this.camera.position),distance=delta.length();if(distance>30)return;
+      const candidates:import('./world/WorldGenerator').AABBCollider[]=[];
+      this.world.queryCollidersNear(Math.min(pos.x,this.camera.position.x),Math.max(pos.x,this.camera.position.x),Math.min(pos.z,this.camera.position.z),Math.max(pos.z,this.camera.position.z),candidates);
+      const ray=new THREE.Ray(this.camera.position,delta.clone().normalize()),hit=new THREE.Vector3();
+      const occluded=candidates.some(c=>{const intersection=ray.intersectBox(new THREE.Box3(new THREE.Vector3(c.minX,c.minY,c.minZ),new THREE.Vector3(c.maxX,c.maxY,c.maxZ)),hit);return intersection&&hit.distanceTo(this.camera.position)<distance-.25;});
+      this.sound.playRemoteFootstep(delta.normalize().dot(this.camRight),distance,occluded);
+    };
+    let nextImpact=0;
+    this.world.onSharedImpact=value=>{const now=performance.now();if(this.coop.role==='host'&&now>=nextImpact){window.coop?.send(value);nextImpact=now+100;}};
+    this.coop.impact=value=>{const delta=new THREE.Vector3(value.x,value.y,value.z).sub(this.camera.position),distance=delta.length();if(distance<70)this.sound.playBookImpact(delta.normalize().dot(this.camRight),distance,value.speed,value.returning);};
+    this.world.onSharedDisturbance=value=>{if(this.coop.role==='host')window.coop?.send(value);};
+    this.coop.sharedEvent=value=>this.world.showDisturbance(value);
+    this.coop.captureState=()=>this.world.captureLooseState();
+    this.coop.receiveState=state=>this.world.applyLooseState(state);
+    let nextLedgeRequest=0;
+    this.world.onCoopAction=action=>{
+      if(action.kind==='ledge') {const now=performance.now();if(now<nextLedgeRequest)return;nextLedgeRequest=now+100;}
+      window.coop?.send(action);
+    };
+    this.coop.action=(action,peer)=>{
+      if(action.kind==='throw') {
+        const origin=new THREE.Vector3().fromArray(action.origin as number[]);
+        const direction=new THREE.Vector3().fromArray(action.direction as number[]);
+        if(origin.distanceTo(peer)<3&&direction.length()>.5&&direction.length()<1.5) this.world.throwBook(origin,direction.normalize());
+      } else if(action.kind==='ledge') {
+        const pos=new THREE.Vector3().fromArray(action.position as number[]);
+        if(pos.distanceTo(peer)<1) this.world.stepOnFragileLedge(pos);
+      }
+    };
+    this.coop.recovery=near=>{this.world.preloadAround(near);return this.world.findRecoveryPosition(near);};
+    this.coop.revive=pos=>{
+      this.player.resetToEntrance();this.player.feetPos.copy(pos);this.player.velocity.set(0,0,0);
+      this.world.preloadAround(pos);this.isDeadScreen=false;this.resumeGame();
+    };
+    installCoopLobby(role => {
+      this.coop.setRole(role);this.world.coopRole=role;
+      this.btnRerollEl.disabled = role !== null;
+    });
     this.bindCallbacksAndUI();
     this.checkStandaloneTabHint();
     this.animate();
@@ -329,7 +377,8 @@ class LiminalLibraryGame {
     this.renderer.domElement.addEventListener('mousedown', (e) => {
       if (!this.isPaused && !this.isDeadScreen) {
         if (document.pointerLockElement !== this.renderer.domElement) {
-          this.renderer.domElement.requestPointerLock?.();
+          const lock=this.renderer.domElement.requestPointerLock?.();
+    if(lock) void lock.catch(()=>{});
           if (e.button === 0) {
             this.dragLookActive = true;
             this.lastMouseX = e.clientX;
@@ -399,6 +448,7 @@ class LiminalLibraryGame {
       }
 
       if (this.isDeadScreen) {
+        if(this.coop.role) return;
         if (e.code === 'Space' || e.code === 'Enter') {
           e.preventDefault();
           const newSeed = 100000 + Math.floor(Math.random() * 899999);
@@ -420,6 +470,14 @@ class LiminalLibraryGame {
     });
 
     this.player.onFatalImpact = (stats: RunStats) => {
+      // Do not expose divergent local restarts while shared recovery is unfinished.
+      if(this.coop.role==='host'&&!this.coop.peer()){this.restartDream(this.world.getSeed(),true);this.resumeGame();return;}
+      if(this.coop.role) {
+        this.isDeadScreen = true;
+        this.pauseGame();
+        this.showSectorBanner('Падение завершено', 'Ожидание восстановления рядом с напарником…');
+        return;
+      }
       this.handleFatalImpact(stats);
     };
 
@@ -451,7 +509,8 @@ class LiminalLibraryGame {
     this.hudEl.classList.remove('hidden');
 
     this.player.controlsEnabled = true;
-    this.renderer.domElement.requestPointerLock?.();
+    const lock=this.renderer.domElement.requestPointerLock?.();
+    if(lock) void lock.catch(()=>{});
   }
 
   private pauseGame(): void {
@@ -505,11 +564,15 @@ class LiminalLibraryGame {
     }, 950);
   }
 
-  private restartDream(seed: number): void {
+  private restartDream(seed: number, network = false): void {
+    if (this.coop?.role && !network) return;
+    if (this.coop?.role === 'host') this.pauseGame();
+    this.isDeadScreen=false;
     this.world.resetWithNewSeed(seed);
     this.player.resetToEntrance();
     this.world.preloadAround(this.player.feetPos);
     this.currentZoneId = 'entrance_amber';
+    this.coop?.publishWorld();
     this.sound.playAwakenBreath();
     this.showSectorBanner('Входная Терраса', 'Сон начался с первой каменной плиты');
   }
@@ -569,6 +632,7 @@ class LiminalLibraryGame {
       k
     );
 
+    this.sound.setZoneAmbience(sample.primary,sample.secondary,sample.blend,sampleRegion(this.camera.position.x/1.9,(this.camera.position.z+4.05)/1.9,this.world.getSeed()).family==='hall'?1:.1);
     this.sound.setZoneAudioMood(
       this.blendedZone.droneDarkness,
       this.blendedZone.droneDissonance,
@@ -598,6 +662,8 @@ class LiminalLibraryGame {
     const dt = Math.min(rawDt, 0.05);
     this.elapsedTime += dt;
 
+    this.world.parkourBusy=this.coop.peerBusy||!this.player.grounded||['wallrun','mantle','slide'].includes(this.player.getNetworkMotion());
+    this.world.remotePlayerPos=this.coop.role==='host'?this.coop.peer():null;
     this.camera.getWorldDirection(this.camForward);
     this.camRight.crossVectors(this.camForward, THREE.Object3D.DEFAULT_UP).normalize();
 
@@ -607,6 +673,9 @@ class LiminalLibraryGame {
       this.camRight.crossVectors(this.camForward, THREE.Object3D.DEFAULT_UP).normalize();
       this.world.update(this.player.feetPos, this.camForward, this.camRight, dt, this.elapsedTime);
       this.updateHUD();
+    } else if(this.coop.role) {
+      // Opening the local menu must not pause authoritative books or the remote player.
+      this.world.update(this.player.feetPos,this.camForward,this.camRight,dt,this.elapsedTime,true);
     } else if (!this.hasStartedOnce) {
       this.camera.position.set(
         Math.sin(this.elapsedTime * 0.28) * 0.18,
@@ -619,6 +688,11 @@ class LiminalLibraryGame {
       this.world.update(this.player.feetPos, this.camForward, this.camRight, dt, this.elapsedTime, false);
     }
 
+    this.coop.update(dt, {
+      kind:'pose', focus:this.player.getFlashlightFocus(),motion:this.player.getNetworkMotion(), x:this.player.feetPos.x, y:this.player.feetPos.y, z:this.player.feetPos.z,
+      yaw:this.player.yaw, pitch:this.player.pitch, flashlight:this.player.isFlashlightOn(),
+      crouched:this.camera.position.y-this.player.feetPos.y<1.4, alive:!this.isDeadScreen,
+    });
     this.updateZoneAtmosphereAndAudio(dt);
 
     this.atmosphere.uTime.value = this.elapsedTime;
