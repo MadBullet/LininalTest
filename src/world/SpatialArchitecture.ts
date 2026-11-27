@@ -38,7 +38,7 @@ export function createSpace(mx:number,mz:number,seed:number,forcedZone?:ZoneId):
   const width=challenge?3.2:3.6;
   // Projected footprint along travel; gaps are measured between surfaces, not centres.
   const support=width*(Math.abs(ux)+Math.abs(uz));
-  const count=Math.max(1,Math.ceil(distance/(support+(challenge?(zone==='monolith_collapse'?1.4:.95):.4))),Math.ceil(Math.abs(B.y-A.y)/TRAVERSAL.rise));
+  const count=Math.max(1,Math.ceil(distance/(support+(challenge?(zone==='monolith_collapse'?1.4:1.05):.4))),Math.ceil(Math.abs(B.y-A.y)/TRAVERSAL.rise));
   let previous=a;
   const stair=Math.abs(B.y-A.y)>.28,step=distance/count;
   for(let i=1;i<=count;i++){

@@ -439,7 +439,12 @@ class LiminalLibraryGame {
     const volRange = document.getElementById('range-volume') as HTMLInputElement;
     const audioStatus=document.createElement('p');audioStatus.id='audio-health';audioStatus.textContent='Звук включается после начала игры';
     const retryAudio=document.createElement('button');retryAudio.textContent='Повторить запуск звука';retryAudio.type='button';retryAudio.addEventListener('click',()=>{this.sound.resume();window.setTimeout(()=>{const h=this.sound.getOutputHealth();audioStatus.textContent=h.error||`Звуковой выход: ${h.state}`;},500);});
-    volRange.parentElement?.append(audioStatus,retryAudio);
+    const routeLabel=document.createElement('label');routeLabel.textContent='Звуковой выход';
+    const outputRoute=document.createElement('select');outputRoute.id='audio-output-route';
+    for(const [value,text]of [['media','Совместимый медиавыход'],['direct','Прямой Web Audio']]){const option=document.createElement('option');option.value=value;option.textContent=text;outputRoute.appendChild(option);}
+    outputRoute.addEventListener('change',()=>{this.sound.resume();this.sound.setOutputRoute(outputRoute.value==='direct'?'direct':'media');});routeLabel.appendChild(outputRoute);
+    const testAudio=document.createElement('button');testAudio.type='button';testAudio.textContent='Проверить звук — шорох книги';testAudio.addEventListener('click',()=>{this.sound.resume();this.sound.playBookRustleVariant(0,0);window.setTimeout(()=>{const h=this.sound.getOutputHealth();audioStatus.textContent=`Выход: ${h.route}; ${h.state}; громкость ${Math.round(h.volume*100)}%; сигнал ${h.rms.toFixed(4)}; воспроизведение ${h.mediaTime.toFixed(1)} с${h.error?' — '+h.error:''}`;},200);});
+    volRange.parentElement?.append(audioStatus,retryAudio,routeLabel,testAudio);
     document.title=`Свод Тысячи Полок — Лиминальная Библиотека (${gameVersion})`;
 
     volRange.addEventListener('input', () => {

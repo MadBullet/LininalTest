@@ -9,13 +9,34 @@ export class SoundEngine {
   private masterGain!: GainNode;
   private outputMeter:AnalyserNode|null=null;
   private audioError='';
+  private outputPlayer:HTMLAudioElement|null=null;
+  private streamOutput:MediaStreamAudioDestinationNode|null=null;
+  private outputRoute:'media'|'direct'='media';
+  private startOutputPlayer():void {
+    if(this.outputRoute!=='media'||!this.outputPlayer||!this.ctx||!this.outputMeter)return;
+    const context=this.ctx,player=this.outputPlayer;
+    void player.play().catch(error=>{
+      if(this.ctx!==context)return;
+      this.audioError=`Media output: ${String(error)}`;
+      console.error('Media audio output failed; using direct output',error);
+      // One route only: do not double the game's volume on fallback.
+      this.outputMeter!.disconnect();this.outputMeter!.connect(context.destination);this.outputRoute='direct';
+    });
+  }
   private requestAudioStart():void {
     if(!this.ctx)return;
-    void this.ctx.resume().then(()=>{this.audioError='';}).catch(error=>{this.audioError=String(error);console.error('Audio output resume failed',error);});
+    this.startOutputPlayer();
+    void this.ctx.resume().then(()=>{if(this.outputRoute==='media')this.startOutputPlayer();}).catch(error=>{this.audioError=String(error);console.error('Audio output resume failed',error);});
   }
-  public getOutputHealth():{state:string;volume:number;rms:number;error:string}{
+  public setOutputRoute(route:'media'|'direct'):void {
+    if(!this.ctx||!this.outputMeter)return;
+    this.outputMeter.disconnect();this.outputRoute=route;this.audioError='';
+    if(route==='media'&&this.streamOutput){this.outputMeter.connect(this.streamOutput);this.startOutputPlayer();}
+    else {this.outputPlayer?.pause();this.outputMeter.connect(this.ctx.destination);}
+  }
+  public getOutputHealth():{state:string;volume:number;rms:number;error:string;route:string;mediaPaused:boolean;mediaTime:number}{
     let rms=0;if(this.outputMeter){const values=new Float32Array(this.outputMeter.fftSize);this.outputMeter.getFloatTimeDomainData(values);for(const value of values)rms+=value*value;rms=Math.sqrt(rms/values.length);}
-    return {state:this.ctx?.state??'not-started',volume:this.volume,rms,error:this.audioError};
+    return {state:this.ctx?.state??'not-started',volume:this.volume,rms,error:this.audioError,route:this.outputRoute,mediaPaused:this.outputPlayer?.paused??true,mediaTime:this.outputPlayer?.currentTime??0};
   }
   private reverbNode!: ConvolverNode;
   private reverbGain!: GainNode;
@@ -87,7 +108,15 @@ export class SoundEngine {
 
     this.masterGain.connect(compressor);
     this.outputMeter=this.ctx.createAnalyser();this.outputMeter.fftSize=2048;
-    compressor.connect(this.outputMeter);this.outputMeter.connect(this.ctx.destination);
+    compressor.connect(this.outputMeter);
+    // Use the media playback session for the physical output, rather than
+    // relying solely on a running WebAudio context as proof of audible output.
+    this.streamOutput=this.ctx.createMediaStreamDestination();
+    this.outputMeter.connect(this.streamOutput);
+    this.outputPlayer=document.createElement('audio');
+    this.outputPlayer.autoplay=true;this.outputPlayer.muted=false;this.outputPlayer.volume=1;
+    this.outputPlayer.srcObject=this.streamOutput.stream;
+    this.outputRoute='media';this.startOutputPlayer();
 
     this.dryGain = this.ctx.createGain();
     this.dryGain.gain.value = 0.85;
@@ -109,7 +138,7 @@ export class SoundEngine {
   }
 
   public resume(): void {
-    if(this.ctx?.state==='closed'){this.ctx=null;this.initialized=false;}
+    if(this.ctx?.state==='closed'){this.outputPlayer?.pause();if(this.outputPlayer)this.outputPlayer.srcObject=null;this.outputPlayer=null;this.streamOutput=null;this.ctx=null;this.initialized=false;}
     try {
       if(!this.initialized)this.init();
       this.requestAudioStart();

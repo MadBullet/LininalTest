@@ -8,6 +8,8 @@ const assert=require('node:assert/strict'),{chromium}=require('playwright-core')
  await page.locator('#btn-play').click();
  await page.evaluate(()=>{const g=window.__liminalGame;g.postProcessing.render=()=>{};g.animate();g.updateZoneAtmosphereAndAudio(.05);});
  await page.waitForFunction(()=>{const h=window.__liminalGame.sound.getOutputHealth();return h.state==='running'&&h.rms>.001;},null,{polling:100,timeout:15000});
+ const sustained=await page.evaluate(async()=>{const g=window.__liminalGame,result=[];for(let i=0;i<200;i++){g.animate();await new Promise(r=>setTimeout(r,50));if(i%20===19)result.push(g.sound.getOutputHealth());}return result;});
+ console.log('SUSTAINED',sustained);assert(sustained.every(h=>h.state==='running'&&h.rms>.0001&&h.route==='media'&&!h.mediaPaused));assert(sustained.at(-1).mediaTime>sustained[0].mediaTime+5);
  console.log('OUTPUT',await page.evaluate(()=>window.__liminalGame.sound.getOutputHealth()));
  // Mute actual master, then unmute and verify the signal returns at the output.
  await page.evaluate(()=>window.__liminalGame.sound.setVolume(0));

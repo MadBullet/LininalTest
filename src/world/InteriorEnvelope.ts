@@ -4,18 +4,18 @@ interface Void {ax:number;bx:number;az:number;bz:number;ceiling:number;}
 interface Interior {width:number;height:number;material:SpaceMaterial;rooms:number[][];}
 // Dimensions describe inhabited negative space, not a scattering of objects.
 const INTERIORS:Record<ZoneId,Interior>={
- entrance_amber:{width:7,height:15,material:'book',rooms:[[0,-20,39,76,19]]},
+ entrance_amber:{width:7,height:15,material:'book',rooms:[[0,-4,24,25,12],[0,-30,23,26,13]]},
  enclosed_portals:{width:4.6,height:3.7,material:'book',rooms:[[-30,-26,15,13,4.2],[16,-30,18,14,5],[32,8,13,15,4.3],[10,32,16,12,3.9],[-30,22,14,14,4.5]]},
  lattice_canopy:{width:6.4,height:7,material:'book',rooms:[[-17,-20,24,19,10],[22,16,19,25,12]]},
  vertigo_canyon:{width:5.6,height:13,material:'book',rooms:[[-15,-2,15,62,22],[16,10,13,44,18]]},
  fluorescent_void:{width:5.4,height:3.8,material:'book',rooms:[[-22,-30,30,8,4],[-10,-16,8,30,4.5],[10,-8,43,8,4.2],[30,15,8,34,4]]},
  pale_birch_vault:{width:6,height:4.6,material:'pale',rooms:[[-25,-28,26,18,6.5],[20,-26,28,16,5.2],[25,22,20,29,7],[-20,24,32,22,5.5]]},
- cathedral_atrium:{width:5.8,height:7,material:'book',rooms:[[0,0,81,81,27]]},
+ cathedral_atrium:{width:5.8,height:7,material:'book',rooms:[[-22,-20,25,27,12],[23,-18,24,26,14],[22,23,26,24,13],[-21,22,25,25,11]]},
  tilted_subsidence:{width:4.8,height:4.4,material:'book',rooms:[[-12,-28,24,15,6],[25,14,18,24,5.5],[-24,24,20,14,4.8]]},
- catalog_well:{width:4.8,height:5.2,material:'catalog',rooms:[[0,0,65,65,19]]},
+ catalog_well:{width:4.8,height:5.2,material:'catalog',rooms:[[-19,-19,22,22,10],[20,-17,22,24,12],[19,20,24,23,11],[-19,20,21,22,10]]},
  monolith_collapse:{width:5.8,height:6.3,material:'book',rooms:[[-18,0,29,32,13],[17,6,24,39,16]]},
  paper_bindery:{width:5.6,height:5.6,material:'paper',rooms:[[-22,-18,24,30,8.5],[12,10,28,27,11]]},
- reading_amphitheater:{width:5.8,height:6.5,material:'book',rooms:[[0,0,86,86,16]]},
+ reading_amphitheater:{width:5.8,height:6.5,material:'book',rooms:[[0,-26,36,21,10],[27,0,21,35,11],[0,27,35,21,9],[-27,0,21,35,10]]},
 };
 /** Exact rectangular subtraction by a sweep of room/route boundaries. Bands
  * are merged into long masses; there is no visible voxel or universal floor.
@@ -36,7 +36,7 @@ export function encloseSpace(layout:SpaceLayout):void {
  for(const id of layout.ports){const n=layout.nodes[id];add(n.x-ox-4,n.x-ox+4,n.z-oz-4,n.z-oz+4,Math.max(n.y+4.5,-2));}
  const xs=[...new Set([-56,56,...voids.flatMap(v=>[v.ax,v.bx])])].sort((a,b)=>a-b);
  const zs=[...new Set([-56,56,...voids.flatMap(v=>[v.az,v.bz])])].sort((a,b)=>a-b);
- const maxTop=Math.max(...voids.map(v=>v.ceiling))+3,volumes:SpaceVolume[]=[];
+ const maxTop=Math.max(60,...voids.map(v=>v.ceiling))+3,volumes:SpaceVolume[]=[];
  const pending=new Map<string,SpaceVolume>();
  for(let zi=0;zi<zs.length-1;zi++){
   const az=zs[zi],bz=zs[zi+1],z=(az+bz)/2;let start=xs[0],last=-Infinity;

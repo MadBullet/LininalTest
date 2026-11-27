@@ -109,7 +109,6 @@ export class PlayerController {
   // Recursive Abyss Fall state
   public fallPhase: FallPhase = 'none';
   private fallTimer = 0;
-  private fallTarget = { x: 0, z: 0, impactY: -15 };
   public onFatalImpact: ((stats: RunStats) => void) | null = null;
 
   public maxDistanceFromEntrance = 0;
@@ -1003,72 +1002,29 @@ export class PlayerController {
   }
 
   private stepRecursiveAbyssFall(dt: number): void {
-    this.fallTimer += dt;
-    this.isSliding = false;
-    this.wallrunMode = 'none';
-
-    if (this.fallPhase === 'plunging_chasm') {
-      this.velocity.y = Math.max(-39.0, this.velocity.y - 16.5 * dt);
-      this.velocity.x *= Math.exp(-2.5 * dt);
-      this.velocity.z *= Math.exp(-2.5 * dt);
-
-      this.feetPos.x += this.velocity.x * dt;
-      this.feetPos.z += this.velocity.z * dt;
-      this.feetPos.y += this.velocity.y * dt;
-
-      this.world.queryCollidersNear(
-        this.feetPos.x - 1.0,
-        this.feetPos.x + 1.0,
-        this.feetPos.z - 1.0,
-        this.feetPos.z + 1.0,
-        this.nearbyColliders
-      );
-      for (const box of this.nearbyColliders) {
-        if (this.feetPos.y < box.maxY) {
-          const cx = clamp(this.feetPos.x, box.minX, box.maxX);
-          const cz = clamp(this.feetPos.z, box.minZ, box.maxZ);
-          const dx = this.feetPos.x - cx;
-          const dz = this.feetPos.z - cz;
-          const d2 = dx * dx + dz * dz;
-          if (d2 < 0.30 * 0.30 && d2 > 1e-7) {
-            const d = Math.sqrt(d2);
-            this.feetPos.x += (dx / d) * (0.30 - d);
-            this.feetPos.z += (dz / d) * (0.30 - d);
-          }
-        }
-      }
-
-      this.atmosphere.uAbyssCurtain.value = clamp((this.fallTimer - 3.35) / 0.68, 0, 1);
-
-      if (this.fallTimer >= 4.05) {
-        this.fallTarget = this.world.findDramaticFallTargetChamber();
-        this.world.setCeilingBreakthroughHole(true, this.fallTarget.x, this.fallTarget.z);
-        this.world.preloadAround(new THREE.Vector3(this.fallTarget.x, 0, this.fallTarget.z));
-
-        this.feetPos.set(this.fallTarget.x, 19.5, this.fallTarget.z);
-        this.velocity.set(0, -10.5, 0);
-        this.fallPhase = 'emerging_ceiling';
-        this.fallTimer = 0;
-        this.sound.playCeilingBreakthrough();
-      }
-    } else if (this.fallPhase === 'emerging_ceiling') {
-      this.atmosphere.uAbyssCurtain.value = clamp(1.0 - this.fallTimer / 0.48, 0, 1);
-
-      this.velocity.y = Math.max(-16.5, this.velocity.y - 2.4 * dt);
-      this.feetPos.y += this.velocity.y * dt;
-
-      if (this.feetPos.y <= this.fallTarget.impactY + 0.35) {
-        this.feetPos.y = this.fallTarget.impactY + 0.35;
-        this.fallPhase = 'dead';
-        this.atmosphere.uAbyssCurtain.value = 0;
-        this.sound.playFatalImpact();
-        if (this.onFatalImpact) {
-          this.onFatalImpact({
-            maxDistanceMeters: Math.round(this.maxDistanceFromEntrance),
-          });
-        }
-      }
+    this.fallTimer+=dt;this.isSliding=false;this.wallrunMode='none';
+    this.velocity.y=Math.max(-39,this.velocity.y-19.6*dt);
+    const previousY=this.feetPos.y;
+    this.feetPos.addScaledVector(this.velocity,dt);
+    this.atmosphere.uAbyssCurtain.value=0;
+    const roof=this.world.getLoopCeilingY(this.feetPos.x,this.feetPos.z);
+    if(this.fallPhase==='plunging_chasm'&&this.feetPos.y+this.currentEyeH<roof-96){
+      // Coordinate wrapping, not a camera cut: the visible lower copy maps
+      // exactly to this same ceiling. Preserve velocity, yaw, pitch and x/z.
+      this.feetPos.y+=96;this.fallPhase='emerging_ceiling';
+      return;
     }
+    this.world.queryCollidersNear(this.feetPos.x-this.radius,this.feetPos.x+this.radius,this.feetPos.z-this.radius,this.feetPos.z+this.radius,this.nearbyColliders);
+    for(const c of this.nearbyColliders){
+      if(c.periodicRoof||c.minY>=this.feetPos.y+this.standingBodyH||c.maxY<=this.feetPos.y+.28)continue;
+      const x=clamp(this.feetPos.x,c.minX,c.maxX),z=clamp(this.feetPos.z,c.minZ,c.maxZ),dx=this.feetPos.x-x,dz=this.feetPos.z-z,d=Math.hypot(dx,dz);
+      if(d>0&&d<this.radius){this.feetPos.x+=dx/d*(this.radius-d);this.feetPos.z+=dz/d*(this.radius-d);}
+      else if(d===0){const sides=[Math.abs(this.feetPos.x-c.minX),Math.abs(c.maxX-this.feetPos.x),Math.abs(this.feetPos.z-c.minZ),Math.abs(c.maxZ-this.feetPos.z)],side=sides.indexOf(Math.min(...sides));if(side===0)this.feetPos.x=c.minX-this.radius;else if(side===1)this.feetPos.x=c.maxX+this.radius;else if(side===2)this.feetPos.z=c.minZ-this.radius;else this.feetPos.z=c.maxZ+this.radius;}
+    }
+    const hit=this.nearbyColliders.filter(c=>!(this.fallPhase==='plunging_chasm'&&c.periodicRoof)&&c.maxY<=previousY+.05&&c.maxY>=this.feetPos.y&&this.feetPos.x+this.radius>c.minX&&this.feetPos.x-this.radius<c.maxX&&this.feetPos.z+this.radius>c.minZ&&this.feetPos.z-this.radius<c.maxZ).sort((a,b)=>b.maxY-a.maxY)[0];
+    if(hit){this.feetPos.y=hit.maxY;this.fallPhase='dead';this.sound.playFatalImpact();this.onFatalImpact?.({maxDistanceMeters:Math.round(this.maxDistanceFromEntrance)});return;}
+    // A second unimpeded passage remains cyclic until an actual fatal impact.
+    if(this.feetPos.y+this.currentEyeH<roof-96)this.feetPos.y+=96;
   }
 
   private syncCameraTransform(dt: number, elapsedTime: number): void {

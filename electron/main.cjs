@@ -30,6 +30,9 @@ function createWindow() {
   });
   // Retain a strong reference for the full lifetime of the native window.
   mainWindow = win;
+  win.webContents.on('did-finish-load',()=>{win.webContents.setAudioMuted(false);log('audio-window-ready',{muted:win.webContents.isAudioMuted()});});
+  win.webContents.on('media-started-playing',()=>log('audio-media-started',{muted:win.webContents.isAudioMuted(),audible:win.webContents.isCurrentlyAudible()}));
+  win.webContents.on('media-paused',()=>log('audio-media-paused',{muted:win.webContents.isAudioMuted()}));
   // autoHideMenuBar only hides the default menu; its Ctrl+W accelerator
   // still closes the window. Remove it rather than swallowing W in game input.
   win.removeMenu();

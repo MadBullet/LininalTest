@@ -1,0 +1,10 @@
+const {buildSync}=require('esbuild'),vm=require('node:vm'),assert=require('node:assert/strict'),m={exports:{}};
+vm.runInNewContext(buildSync({stdin:{contents:"export {PlayerController} from './src/player/PlayerController';export * as THREE from 'three';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false}).outputFiles[0].text,{module:m,exports:m.exports,require,console});
+const {PlayerController,THREE}=m.exports;
+const p=Object.create(PlayerController.prototype);let fatal=0;
+Object.assign(p,{feetPos:new THREE.Vector3(4,-90,7),velocity:new THREE.Vector3(2,-20,3),fallPhase:'plunging_chasm',fallTimer:0,currentEyeH:1.7,radius:.25,yaw:.7,pitch:-1,nearbyColliders:[],maxDistanceFromEntrance:12,atmosphere:{uAbyssCurtain:{value:1}},world:{getLoopCeilingY:()=>11,queryCollidersNear(a,b,c,d,out){out.length=0;}},sound:{playFatalImpact(){fatal++;}},onFatalImpact(){}});
+p.stepRecursiveAbyssFall(.01);
+assert.equal(p.fallPhase,'emerging_ceiling');assert(Math.abs(p.feetPos.x-4.02)<1e-9);assert(Math.abs(p.feetPos.z-7.03)<1e-9);assert(Math.abs(p.feetPos.y-(-90-20.196*.01+96))<1e-9);assert.equal(p.velocity.x,2);assert.equal(p.velocity.z,3);assert.equal(p.yaw,.7);assert.equal(p.pitch,-1);assert.equal(p.atmosphere.uAbyssCurtain.value,0);assert.equal(fatal,0);
+p.feetPos.set(0,.1,0);p.velocity.set(0,-20,0);p.world.queryCollidersNear=(a,b,c,d,out)=>{out.length=0;out.push({minX:-2,maxX:2,minZ:-2,maxZ:2,minY:-72,maxY:0});};
+p.stepRecursiveAbyssFall(.01);assert.equal(p.fallPhase,'dead');assert.equal(p.feetPos.y,0);assert.equal(fatal,1);
+console.log('PASS: same-position vertical wrapping, momentum/view preservation, no curtain/random destination, fatal real collider impact');

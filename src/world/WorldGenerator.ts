@@ -42,6 +42,8 @@ export interface AABBCollider {
   maxZ: number;
   surface: SurfaceMaterial;
   climbable: boolean;
+  procedural?:boolean;
+  periodicRoof?:boolean;
 }
 
 interface FlickeringFixture {
@@ -143,6 +145,8 @@ interface NearChunkData {
 export type GraphicsQuality = 'ultra' | 'high' | 'medium';
 
 export class WorldGenerator {
+  private proceduralCollision=true;
+  private volumeColliderCache=new WeakMap<object,AABBCollider[]>();
   public personalColliders:AABBCollider[]|null=null;
   private scene: THREE.Scene;
   private textures: ProceduralTextureLibrary;
@@ -1598,7 +1602,7 @@ export class WorldGenerator {
         const mesh=new THREE.Mesh(this.paperSheetGeo,this.paperMat);mesh.position.set(part.x,part.y,part.z);mesh.scale.set(part.w/1.2,part.h/2.1,1);group.add(mesh);continue;
       }
       const list=batches.get(v.material)??[];list.push(part);batches.set(v.material,list);
-      if(physical&&v.solid){const col:AABBCollider={minX:ax,maxX:bx,minY:v.y-v.h/2,maxY:v.y+v.h/2,minZ:az,maxZ:bz,surface:v.material==='stone'?'marble':'wood',climbable:true};colliders.push(col);this.insertColliderIntoGrid(col);}
+      if(physical&&v.solid){const col:AABBCollider={minX:ax,maxX:bx,minY:v.y-v.h/2,maxY:v.y+v.h/2,minZ:az,maxZ:bz,surface:v.material==='stone'?'marble':'wood',climbable:true,procedural:true};colliders.push(col);this.insertColliderIntoGrid(col);}
       if(physical&&v.material==='light') {
         const tube=new THREE.Mesh(this.centerBoxGeo,this.tubeSteadyMat);tube.position.set(part.x,part.y,part.z);tube.scale.set(part.w,part.h,part.d);group.add(tube);
         const halo=new THREE.Sprite(new THREE.SpriteMaterial({map:this.textures.glowSprite,color:0xc2d4df,transparent:true,opacity:.1,depthWrite:false}));halo.position.copy(tube.position);halo.scale.set(1.2,.6,1);group.add(halo);
@@ -1606,11 +1610,15 @@ export class WorldGenerator {
       }
     }
     const dummy=new THREE.Object3D();
-    for(const [kind,parts]of batches) {
-      const source=this.getSpatialMaterial(kind),material=physical?source:source.clone();
-      if(!physical){material.onBeforeCompile=source.onBeforeCompile;material.customProgramCacheKey=source.customProgramCacheKey;material.polygonOffset=true;material.polygonOffsetFactor=1;material.polygonOffsetUnits=1;}
-      const mesh=new THREE.InstancedMesh(this.centerBoxGeo,material,parts.length);mesh.userData.ownsMaterial=!physical;
-      parts.forEach((p,i)=>{dummy.position.set(p.x,p.y,p.z);dummy.rotation.set(0,0,0);dummy.scale.set(p.w,p.h,p.d);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);});
+    for(const [kind,parts]of batches)for(const offset of [0,-96]) {
+      const source=this.getSpatialMaterial(kind),owned=!physical||offset!==0,material=owned?source.clone():source;
+      if(owned){material.onBeforeCompile=(shader,renderer)=>{
+        source.onBeforeCompile(shader,renderer);
+        if(offset){shader.fragmentShader=shader.fragmentShader.replace('( -10.5 - vLimWorldPos.y )','( -10.5 - (vLimWorldPos.y+96.0) )').replace(/float deepVoidFactor =[^;]*;/,'float deepVoidFactor = 0.0;');}
+      };material.customProgramCacheKey=()=>source.customProgramCacheKey()+`_periodic_${offset}`;}
+      if(!physical){material.polygonOffset=true;material.polygonOffsetFactor=1;material.polygonOffsetUnits=1;}
+      const mesh=new THREE.InstancedMesh(this.centerBoxGeo,material,parts.length);mesh.userData.ownsMaterial=owned;
+      parts.forEach((p,i)=>{dummy.position.set(p.x,p.y+offset,p.z);dummy.rotation.set(0,0,0);dummy.scale.set(p.w,p.h,p.d);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);});
       mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();group.add(mesh);
     }
     this.scene.add(group);return {group,colliders,flickers};
@@ -2983,6 +2991,11 @@ export class WorldGenerator {
     };
   }
 
+  /** The periodic copy is translated vertically only; never choose another room. */
+  public getLoopCeilingY(x:number,z:number):number {
+    const roofs=spacesInBounds(x-.01,x+.01,z-.01,z+.01,this.seed).flatMap(l=>l.volumes).filter(v=>v.role==='roof'&&Math.abs(x-v.x)<=v.w/2+.001&&Math.abs(z-v.z)<=v.d/2+.001);
+    return roofs.length?Math.min(...roofs.map(v=>v.y-v.h/2)):CEILING_Y;
+  }
   public getLocalShelfReferenceY(x: number, z: number): number {
     if (z >= ENTRANCE_FRONT_Z - 0.5 && Math.abs(x) <= 9.0) return 0.0;
     const gx = Math.round(x / GRID_PITCH);
@@ -3510,6 +3523,18 @@ export class WorldGenerator {
   ): void {
     out.length = 0;
     if(this.personalColliders&&minX>399900){for(const c of this.personalColliders)if(c.maxX>=minX&&c.minX<=maxX&&c.maxZ>=minZ&&c.minZ<=maxZ)out.push(c);return;}
+    if(this.proceduralCollision&&Number.isFinite(this.seed)){
+      for(const layout of spacesInBounds(minX-6,maxX+6,minZ-6,maxZ+6,this.seed)){
+        let list=this.volumeColliderCache.get(layout);
+        if(!list){list=[];
+          for(const v of layout.volumes){
+            if(v.role==='fragile'||(!v.solid&&!['book','catalog','pale'].includes(v.material)))continue;
+            for(const offset of [0,-96])list.push({minX:v.x-v.w/2,maxX:v.x+v.w/2,minY:v.y-v.h/2+offset,maxY:v.y+v.h/2+offset,minZ:v.z-v.d/2,maxZ:v.z+v.d/2,surface:v.material==='stone'?'marble':'wood',climbable:true,procedural:true,periodicRoof:offset!==0&&v.role==='roof'});
+          }this.volumeColliderCache.set(layout,list);
+        }
+        for(const c of list)if(c.maxX>=minX&&c.minX<=maxX&&c.maxZ>=minZ&&c.minZ<=maxZ)out.push(c);
+      }
+    }
     const minCx = Math.floor(minX / this.spatialCellSize);
     const maxCx = Math.floor(maxX / this.spatialCellSize);
     const minCz = Math.floor(minZ / this.spatialCellSize);
@@ -3521,7 +3546,7 @@ export class WorldGenerator {
         if (!bucket) continue;
         for (let i = 0; i < bucket.length; i++) {
           const c = bucket[i];
-          if (out.indexOf(c) === -1) {
+          if (!(this.proceduralCollision&&c.procedural) && out.indexOf(c) === -1) {
             out.push(c);
           }
         }
